@@ -5,6 +5,14 @@ Bridges Python assistant services to the Electron frontend.
 
 import sys
 import os
+
+# Pre-load onnxruntime to prevent DLL initialization failures later
+# This must happen before other heavy imports
+try:
+    import onnxruntime
+except ImportError:
+    pass
+
 import asyncio
 
 # Load .env file for environment variables
@@ -101,20 +109,20 @@ async def get_system_stats():
         
         disk = psutil.disk_usage('/')
         
-        # GPU Usage (NVIDIA via pynvml - more reliable than GPUtil)
+        # GPU Usage (Disabled - pynvml triggers c10.dll DLL errors on RTX 5070 Blackwell)
+        # Once PyTorch supports Blackwell (SM 12.0), this can be re-enabled
         gpu_pct = None
-        try:
-            import pynvml
-            pynvml.nvmlInit()
-            device_count = pynvml.nvmlDeviceGetCount()
-            if device_count > 0:
-                # Get the last GPU (usually the dedicated NVIDIA GPU if Intel iGPU is GPU 0)
-                handle = pynvml.nvmlDeviceGetHandleByIndex(device_count - 1)
-                util = pynvml.nvmlDeviceGetUtilizationRates(handle)
-                gpu_pct = util.gpu
-            pynvml.nvmlShutdown()
-        except Exception as e:
-            logger.debug(f"GPU monitoring unavailable: {e}")
+        # try:
+        #     import pynvml
+        #     pynvml.nvmlInit()
+        #     device_count = pynvml.nvmlDeviceGetCount()
+        #     if device_count > 0:
+        #         handle = pynvml.nvmlDeviceGetHandleByIndex(device_count - 1)
+        #         util = pynvml.nvmlDeviceGetUtilizationRates(handle)
+        #         gpu_pct = util.gpu
+        #     pynvml.nvmlShutdown()
+        # except Exception as e:
+        #     logger.debug(f"GPU monitoring unavailable: {e}")
         
         return SystemHealth(
             cpu=cpu_pct,
@@ -216,6 +224,34 @@ async def unmark_movie_watched(imdb_id: str):
 
 
 
+
+def speak_dispatch(text: str):
+    """
+    Dispatches TTS to the correct engine (Qwen or Kokoro) based on configured voice.
+    """
+    try:
+        # Read voice from settings/env
+        env_dict, _ = _read_env_file()
+        voice = env_dict.get('TTS_VOICE', 'af_bella')
+        
+        # Check if it's a Qwen voice (Simple names vs Kokoro's af_*)
+        # Qwen voices: Ryan, Aiden, Vivian, etc. (No underscores usually, except Uncle_Fu, Ono_Anna)
+        # But Kokoro IDs are snake_case starting with af_ or am_ or bf_ or bm_.
+        # We can detect Kokoro IDs by pattern or Qwen by list membership.
+        
+        is_qwen = voice in ["Ryan", "Aiden", "Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ono_Anna", "Sohee"]
+        
+        if is_qwen:
+            from assistant_app.adapters.nlu.tts_qwen import speak as speak_qwen
+            speak_qwen(text, voice=voice)
+        else:
+            from assistant_app.adapters.nlu.tts_kokoro import speak as speak_kokoro
+            speak_kokoro(text)
+            
+    except Exception as e:
+        logger.error(f"TTS Dispatch Error: {e}")
+
+
 @app.post("/api/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest):
     """Process a chat message through JARVIS."""
@@ -245,9 +281,9 @@ async def chat(request: ChatRequest):
             from assistant_app.adapters.system_health import get_system_health
             health = get_system_health()
             if request.speak_response:
-                from assistant_app.adapters.nlu.tts_kokoro import speak
-                speak(health)
-            return ChatResponse(response=health)
+                loop = asyncio.get_running_loop()
+                loop.run_in_executor(None, speak_dispatch, str(health))
+            return ChatResponse(response=str(health))
         
         # Fallback to Ollama LLM
         loop = asyncio.get_running_loop()
@@ -256,9 +292,8 @@ async def chat(request: ChatRequest):
         if response:
             # Speak response if requested (voice mode)
             if request.speak_response:
-                from assistant_app.adapters.nlu.tts_kokoro import speak
                 # Run TTS in background thread to not block response
-                loop.run_in_executor(None, speak, response)
+                loop.run_in_executor(None, speak_dispatch, response)
             return ChatResponse(response=response)
         else:
             return ChatResponse(response="I'm sorry, I couldn't process that request.", success=False)
@@ -1136,10 +1171,22 @@ KOKORO_VOICES = [
     {"id": "bm_george", "name": "George (British Male)", "language": "en-gb"},
 ]
 
+# Qwen Voices
+QWEN_VOICES_LIST = [
+    {"id": "Ryan", "name": "Ryan (Dynamic Male)", "language": "en"},
+    {"id": "Aiden", "name": "Aiden (Sunny Male)", "language": "en"},
+    {"id": "Vivian", "name": "Vivian (Bright Female)", "language": "zh/en"},
+    {"id": "Serena", "name": "Serena (Warm Female)", "language": "zh/en"},
+    {"id": "Uncle_Fu", "name": "Uncle Fu (Deep Male)", "language": "zh/en"},
+    {"id": "Ono_Anna", "name": "Anna (Japanese Female)", "language": "ja"},
+    {"id": "Sohee", "name": "Sohee (Korean Female)", "language": "ko"},
+]
+
 @app.get("/api/config/voices")
 async def get_available_voices():
-    """Get list of available TTS voices."""
-    return {"voices": KOKORO_VOICES}
+    """Get list of available TTS voices. Qwen is prioritized."""
+    # Combine lists or just switch. For now, we append them.
+    return {"voices": QWEN_VOICES_LIST + KOKORO_VOICES}
 
 
 # ==================== MAIN ====================

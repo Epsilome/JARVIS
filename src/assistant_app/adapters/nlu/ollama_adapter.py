@@ -1,6 +1,7 @@
 import ollama
 import logging
 import json
+import datetime
 from assistant_app.config.settings import settings
 from assistant_app.adapters.nlu.tools import AVAILABLE_TOOLS
 from assistant_app.services.memory import get_profile_db, update_profile_db
@@ -48,7 +49,7 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "search_web",
-            "description": "Search the web for real-time news, specific facts, or external data. Do NOT use for general knowledge (definitions, jokes, etc).",
+            "description": "The PRIMARY tool for finding information, news, or prices. Use this whenever the user wants to 'search', 'find', or 'look up' something external.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -322,7 +323,7 @@ TOOLS_SCHEMA = [
                             "history", "downloads", "focus_url", "find_on_page",
                             "scroll_down", "scroll_up", "enter", "tab", "go_back", "refresh"
                         ],
-                        "description": "Action to perform. 'new_tab' should ONLY be used with a VALID URL (starting with http/https). NO SEARCH QUERIES."
+                        "description": "Action to perform. Manage tabs. 🛑 FOR SEARCHING, DO NOT USE THIS. Use 'search_web' instead. Only use 'new_tab' if you have a direct URL (http://...)."
                     },
                     "query": {
                         "type": "string",
@@ -526,11 +527,18 @@ def ask_ollama(text: str) -> str | None:
     # Context Injection
     profile = get_profile_db()
     profile_str = ", ".join([f"{k.upper()}={v}" for k, v in profile.items() if v])
+    current_time = datetime.datetime.now().strftime("%A, %B %d, %Y %H:%M")
     
     system_prompt = (
+        f"Current System Time: {current_time}\n"
         "<IDENTITY>\n"
         "You are JARVIS, a sophisticated personal AI assistant and hardware specialist. "
         "Your tone is helpful, efficient, and technically precise. You prioritize accuracy over verbosity.\n"
+        "Before calling a tool, briefly analyze the user's intent.\n"
+        "Example:\n"
+        "User: \"Find me a laptop\"\n"
+        "Thought: User wants to buy. I should use 'get_live_price' with category='general'.\n"
+        "Call: get_live_price(product=\"laptop\", category=\"general\")\n"
         "</IDENTITY>\n\n"
 
         "<USER_CONTEXT>\n"
@@ -545,10 +553,11 @@ def ask_ollama(text: str) -> str | None:
         "3. TECHNICAL SPECS: Use 'lookup_detailed_specs' for VRAM, TDP, or architectural details.\n"
         "4. SENTIMENT: Use 'get_product_opinions' for reviews or pros/cons.\n"
         "5. SYSTEM CONTROL: Use native tools for Volume ('set_system_volume'), Locking, and Power Plans. "
-        "Use 'open_application' to launch programs. If unsure if installed, check 'list_installed_applications' FIRST. "
+        "Optimistic Execution: Try 'open_application' immediately. Only use 'list_installed_applications' if 'open_application' fails. "
         "NEVER open a browser tab (new_tab) to 'launch' a game or app; always use open_application. "
         "For Browser Navigation: "
-        "- 'new_tab': Use this for NEW topics or switching context (e.g. 'Search for X', 'Open Y'). url_only=True.\n"
+        "- 'new_tab': Use this for opening specific URLs (e.g. 'Open google.com'). url_only=True.\n"
+        "- If user says 'Open tab for [Topic]' or 'Open new tab [Topic]' and it is NOT a URL, call 'search_web' instead.\n"
         "- 'close_multiple_tabs': MANDATORY for multiple tabs. Params: indices=[1, 2].\n"
         "- 'close_all_tabs': Closes ALL open tabs.\n"
         "- 'focus_url': Use this ONLY to navigate the CURRENT tab to a new URL (e.g. 'Go to google.com').\n"
@@ -619,7 +628,16 @@ def ask_ollama(text: str) -> str | None:
                 res_action = args.get('action')
                 res_query = args.get('query', '')
                 
-                if res_action == 'new_tab' and res_query and "http" not in res_query and "." not in res_query:
+                # Logic: If it has spaces OR (no http/https AND no dot), it's likely a search query.
+                # Exception: "localhost" has no dot but is a URL.
+                is_likely_search = False
+                if res_query:
+                     if " " in res_query:
+                         is_likely_search = True
+                     elif "http" not in res_query and "." not in res_query and "localhost" not in res_query:
+                         is_likely_search = True
+
+                if res_action == 'new_tab' and is_likely_search:
                      logger.warning(f"Intercepting browser search '{res_query}'. Redirecting to search_web.")
                      fn_name = "search_web"
                      function_to_call = AVAILABLE_TOOLS["search_web"]
@@ -691,7 +709,21 @@ def ask_ollama(text: str) -> str | None:
                     'name': fn_name,
                 }
                 messages.append(tool_msg)
-                CONVERSATION_HISTORY.append(tool_msg)
+                
+                # Smart Truncation for History: Keep first 15 lines but max 1000 chars
+                hist_content = str(tool_output)
+                lines = hist_content.split('\n')
+                if len(lines) > 15:
+                    hist_content = "\n".join(lines[:15]) + f"\n... [{len(lines)-15} more lines truncated]"
+                
+                if len(hist_content) > 1000:
+                    hist_content = hist_content[:1000] + "... [Content Truncated for Memory]"
+
+                CONVERSATION_HISTORY.append({
+                    'role': 'tool',
+                    'content': hist_content,
+                    'name': fn_name,
+                })
                 
             # Direct handling for memory tool
             elif fn_name == "update_user_profile":

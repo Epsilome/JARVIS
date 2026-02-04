@@ -1,18 +1,31 @@
 import speech_recognition as sr
 import logging
 import os
+import sys
 import tempfile
-
+from pathlib import Path
 
 # Disable HuggingFace Symlinks to avoid WinError 1314 on non-admin Windows
 os.environ["HF_HUB_DISABLE_SYMLINKS"] = "1"
 
+# Inject cuDNN/cuBLAS paths for CTranslate2 (Faster-Whisper)
+try:
+    site_packages = Path(sys.executable).parent / "Lib" / "site-packages"
+    cudnn_bin = site_packages / "nvidia" / "cudnn" / "bin"
+    cublas_bin = site_packages / "nvidia" / "cublas" / "bin"
+    
+    if cudnn_bin.exists():
+        os.environ["PATH"] += f";{cudnn_bin}"
+    if cublas_bin.exists():
+        os.environ["PATH"] += f";{cublas_bin}"
+except Exception:
+    pass
+
 logger = logging.getLogger(__name__)
 
 # Initialize Whisper Model (Lazy loading or global)
-# User requested "large-v3-turbo" for best balance of accuracy and speed.
-# We are already using 'faster-whisper' backend, so this will run efficiently.
-MODEL_SIZE = "large-v3-turbo"
+# User requested "distil-large-v3" for best balance of accuracy, VRAM, and speed (GPU).
+MODEL_SIZE = "systran/faster-distil-whisper-large-v3" 
 _model = None
 
 def get_model():
@@ -21,10 +34,14 @@ def get_model():
         logger.info(f"Loading Faster Whisper model ({MODEL_SIZE})...")
         from faster_whisper import WhisperModel
         
-        # Default to CPU to avoid 'cudnn_ops64_9.dll' errors on Windows
-        # GPU requires specific cuDNN v9 installation which is often missing.
-        logger.info("Using CPU (INT8) for stability.")
-        _model = WhisperModel(MODEL_SIZE, device="cpu", compute_type="int8")
+        # GPU Execution (Requires cuDNN 9.x DLLs in PATH)
+        try:
+            logger.info("Initializing STT on GPU (CUDA INT8_FLOAT16)...")
+            _model = WhisperModel(MODEL_SIZE, device="cuda", compute_type="int8_float16")
+        except Exception as e:
+            logger.error(f"Failed to load Whisper on GPU: {e}")
+            logger.warning("Falling back to CPU (INT8)...")
+            _model = WhisperModel(MODEL_SIZE, device="cpu", compute_type="int8")
     return _model
 
 class VoiceListener:
