@@ -54,6 +54,25 @@ def add_cron(text:str, expr:str):
     job = scheduler.add_job(_notify, trigger=trig, kwargs={"text": text})
     return ReminderResult(job.id, text, f"cron {expr}")
 
+def add_weekly(text: str, hour: int, minute: int, days: list[int], job_id: str | None = None):
+    """
+    Schedule a reminder on specific days of the week at HH:MM.
+    days: list of integers 0-6 (0=Monday, 6=Sunday)
+    """
+    # Convert days list to cron format (0-6 in APScheduler)
+    day_str = ','.join(str(d) for d in days)
+    trig = CronTrigger(hour=hour, minute=minute, day_of_week=day_str)
+    job = scheduler.add_job(
+        _notify,
+        trigger=trig,
+        kwargs={"text": text},
+        id=job_id,
+        replace_existing=True,
+    )
+    day_names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+    days_str = ', '.join([day_names[d] for d in days])
+    return ReminderResult(job.id, text, f"weekly ({days_str}) at {hour:02d}:{minute:02d}")
+
 def add_once(text: str, when: datetime) -> ReminderResult:
     with SessionLocal() as db:
         r = Reminder(text=text, when=when)

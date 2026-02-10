@@ -801,13 +801,12 @@ def ask_ollama(text: str) -> str | None:
                                 for item in data[:5]:
                                     lines.append(f"- **{item.get('title', 'Unknown')}**: {item.get('price_eur', 0)}€ (Score: {item.get('score', 0):.2f})")
                                 return "\n".join(lines)
-                        except:
-                            pass
+                        except json.JSONDecodeError:
+                            logger.warning("Failed to parse tool output JSON for user display.")
                 return raw
         
         return content
 
     except Exception as e:
-        print(f"DEBUG: Ollama Exception: {e}")
         logger.error(f"Ollama API error: {e}")
         return "I'm having trouble connecting to my brain. Is Ollama running?"

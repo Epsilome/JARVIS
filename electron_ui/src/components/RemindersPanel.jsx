@@ -43,7 +43,16 @@ const RemindersPanel = () => {
     const [reminders, setReminders] = useState([]);
     const [loading, setLoading] = useState(true);
     const [showForm, setShowForm] = useState(false);
-    const [newReminder, setNewReminder] = useState({ text: '', hour: 9, minute: 0 });
+    const [newReminder, setNewReminder] = useState({
+        text: '',
+        hour: 9,
+        minute: 0,
+        frequency: 'daily',  // 'once', 'daily', 'weekly', 'interval'
+        date: '',  // For one-time reminders (YYYY-MM-DD)
+        days: [],  // For weekly (0=Mon, 6=Sun)
+        intervalHours: 2,  // For interval reminders
+        intervalMinutes: 0
+    });
     const [creating, setCreating] = useState(false);
 
     const fetchReminders = async () => {
@@ -62,16 +71,42 @@ const RemindersPanel = () => {
 
     const handleCreate = async () => {
         if (!newReminder.text.trim()) return;
+        if (newReminder.frequency === 'once' && !newReminder.date) return;
+        if (newReminder.frequency === 'weekly' && newReminder.days.length === 0) return;
+        if (newReminder.frequency === 'interval' && (newReminder.intervalHours === 0 && newReminder.intervalMinutes === 0)) return;
+
         setCreating(true);
         try {
-            await createReminder(newReminder.text, newReminder.hour, newReminder.minute);
-            setNewReminder({ text: '', hour: 9, minute: 0 });
+            // Calculate total interval in minutes
+            const intervalMins = newReminder.frequency === 'interval'
+                ? (newReminder.intervalHours * 60) + newReminder.intervalMinutes
+                : null;
+
+            await createReminder(
+                newReminder.text,
+                newReminder.hour,
+                newReminder.minute,
+                newReminder.frequency,
+                newReminder.date || null,
+                newReminder.days.length > 0 ? newReminder.days : null,
+                intervalMins
+            );
+            setNewReminder({ text: '', hour: 9, minute: 0, frequency: 'daily', date: '', days: [], intervalHours: 2, intervalMinutes: 0 });
             setShowForm(false);
             fetchReminders();
         } catch (err) {
             console.error('Failed to create reminder:', err);
         }
         setCreating(false);
+    };
+
+    const toggleDay = (dayIndex) => {
+        setNewReminder(prev => ({
+            ...prev,
+            days: prev.days.includes(dayIndex)
+                ? prev.days.filter(d => d !== dayIndex)
+                : [...prev.days, dayIndex].sort()
+        }));
     };
 
     const handleDelete = async (jobId) => {
@@ -206,6 +241,81 @@ const RemindersPanel = () => {
                                     className="w-16 bg-black/40 border border-white/10 rounded-lg px-3 py-2 text-white text-center font-mono focus:outline-none focus:border-jarvis-cyan/50"
                                 />
                             </div>
+
+                            {/* Frequency Selector */}
+                            <div className="flex items-center gap-4">
+                                <Bell size={16} className="text-gray-400" />
+                                <span className="text-gray-400 text-sm font-mono">Frequency:</span>
+                                <select
+                                    value={newReminder.frequency}
+                                    onChange={(e) => setNewReminder({ ...newReminder, frequency: e.target.value })}
+                                    className="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-jarvis-cyan/50 text-sm"
+                                >
+                                    <option value="once">One-Time</option>
+                                    <option value="daily">Daily</option>
+                                    <option value="weekly">Weekly</option>
+                                    <option value="interval">Repeating Interval</option>
+                                </select>
+                            </div>
+
+                            {/* Interval picker for repeating */}
+                            {newReminder.frequency === 'interval' && (
+                                <div className="flex items-center gap-4 ml-6">
+                                    <span className="text-gray-400 text-sm font-mono">Every:</span>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        max="24"
+                                        value={newReminder.intervalHours}
+                                        onChange={(e) => setNewReminder({ ...newReminder, intervalHours: parseInt(e.target.value) || 0 })}
+                                        className="w-14 bg-black/40 border border-white/10 rounded-lg px-2 py-2 text-white text-center font-mono focus:outline-none focus:border-jarvis-cyan/50 text-sm"
+                                    />
+                                    <span className="text-gray-400 text-xs">hrs</span>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        max="59"
+                                        value={newReminder.intervalMinutes}
+                                        onChange={(e) => setNewReminder({ ...newReminder, intervalMinutes: parseInt(e.target.value) || 0 })}
+                                        className="w-14 bg-black/40 border border-white/10 rounded-lg px-2 py-2 text-white text-center font-mono focus:outline-none focus:border-jarvis-cyan/50 text-sm"
+                                    />
+                                    <span className="text-gray-400 text-xs">mins</span>
+                                </div>
+                            )}
+
+                            {/* Date picker for one-time */}
+                            {newReminder.frequency === 'once' && (
+                                <div className="flex items-center gap-4">
+                                    <span className="text-gray-400 text-sm font-mono ml-6">Date:</span>
+                                    <input
+                                        type="date"
+                                        value={newReminder.date}
+                                        onChange={(e) => setNewReminder({ ...newReminder, date: e.target.value })}
+                                        className="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-jarvis-cyan/50 text-sm"
+                                    />
+                                </div>
+                            )}
+
+                            {/* Day selector for weekly */}
+                            {newReminder.frequency === 'weekly' && (
+                                <div className="flex flex-wrap gap-2 ml-6">
+                                    {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day, index) => (
+                                        <motion.button
+                                            key={day}
+                                            type="button"
+                                            onClick={() => toggleDay(index)}
+                                            whileTap={{ scale: 0.95 }}
+                                            className={`px-3 py-1.5 rounded-lg text-xs font-mono border transition-all ${newReminder.days.includes(index)
+                                                ? 'bg-jarvis-cyan/30 border-jarvis-cyan text-jarvis-cyan'
+                                                : 'bg-black/30 border-white/10 text-gray-400 hover:border-jarvis-cyan/50'
+                                                }`}
+                                        >
+                                            {day}
+                                        </motion.button>
+                                    ))}
+                                </div>
+                            )}
+
                             <div className="flex gap-3 pt-2">
                                 <motion.button
                                     onClick={handleCreate}
@@ -257,8 +367,13 @@ const RemindersPanel = () => {
 
                                         <div className="flex justify-between items-start relative z-10">
                                             <div className="flex-1">
-                                                <p className="text-jarvis-cyan font-orbitron text-sm tracking-wide">{reminder.job_id}</p>
-                                                <p className="text-gray-400 text-xs mt-1 font-mono">{reminder.trigger}</p>
+                                                <p className="text-jarvis-cyan font-orbitron text-sm tracking-wide">
+                                                    {reminder.text || reminder.job_id}
+                                                </p>
+                                                <p className="text-gray-400 text-xs mt-1 font-mono">
+                                                    {reminder.trigger}
+                                                    {reminder.time && <span className="text-jarvis-cyan ml-2">({reminder.time})</span>}
+                                                </p>
                                                 {reminder.next_run && (
                                                     <motion.p
                                                         className="text-xs text-gray-500 mt-2 flex items-center gap-2 bg-white/5 px-3 py-1.5 rounded-lg w-fit"
@@ -266,7 +381,7 @@ const RemindersPanel = () => {
                                                         transition={{ duration: 2, repeat: Infinity }}
                                                     >
                                                         <Clock size={12} className="text-jarvis-cyan" />
-                                                        Next: {reminder.next_run}
+                                                        Next: {new Date(reminder.next_run).toLocaleString()}
                                                     </motion.p>
                                                 )}
                                             </div>

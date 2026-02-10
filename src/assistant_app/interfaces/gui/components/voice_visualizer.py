@@ -67,5 +67,5 @@ class VoiceVisualizer(ft.Container):
                     
                     bar.height = height
                     bar.bgcolor = IRON_CYAN
-                self.update()
+                self.row.update()
             await asyncio.sleep(0.1)

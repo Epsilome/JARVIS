@@ -91,7 +91,7 @@ class ChatWindow(ft.Container):
         
         self.messages_column.controls.append(row)
         try:
-             if self.page:
-                self.update()
+             if self.messages_column.page:
+                self.messages_column.update()
         except Exception:
             pass

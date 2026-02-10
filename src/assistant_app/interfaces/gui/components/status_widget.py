@@ -41,5 +41,5 @@ class StatusWidget(ft.Container):
             
             self.cpu_text.value = f"CPU: {cpu}%"
             self.mem_text.value = f"MEM: {mem}%"
-            self.update()
+            self.content.update()
             await asyncio.sleep(1)

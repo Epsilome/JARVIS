@@ -14,7 +14,7 @@ import SystemPanel from './components/SystemPanel';
 import PricesPanel from './components/PricesPanel';
 import ComparePanel from './components/ComparePanel';
 import ConfigPanel from './components/ConfigPanel';
-import { getMovies, sendChat, getStatus, markMovieWatched, unmarkMovieWatched, getWatchedMovies, startWakeWord, stopWakeWord, WAKE_WORD_WS_URL, getConfig } from './api';
+import { getMovies, sendChat, getStatus, markMovieWatched, unmarkMovieWatched, getWatchedMovies, startWakeWord, stopWakeWord, WAKE_WORD_WS_URL, getConfig, stopTts } from './api';
 
 // Draggable Title Bar
 const TitleBar = ({ apiStatus }) => (
@@ -228,6 +228,17 @@ const App = () => {
             }
         };
         fetchWatched();
+    }, []);
+
+    // Global keyboard shortcut: Escape to stop TTS
+    useEffect(() => {
+        const handleKeyDown = (e) => {
+            if (e.key === 'Escape') {
+                stopTts().catch(console.error);
+            }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
     }, []);
 
     // Debounced Search Effect

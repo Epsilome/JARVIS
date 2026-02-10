@@ -1,10 +1,11 @@
 import React, { useState, useRef } from 'react';
 import { motion, useMotionValue, useSpring, useTransform } from 'framer-motion';
-import { Star, Eye, EyeOff, Check, ExternalLink } from 'lucide-react';
+import { Star, Eye, EyeOff, Check, ExternalLink, Film } from 'lucide-react';
 
 const MovieCard = ({ title, year, posterUrl, rating, overview, tmdbId, imdbId, isWatched = false, onMarkWatched }) => {
     const [watched, setWatched] = useState(isWatched);
     const [loading, setLoading] = useState(false);
+    const [imageError, setImageError] = useState(false);
 
     // 3D Tilt Logic
     const x = useMotionValue(0);
@@ -49,6 +50,9 @@ const MovieCard = ({ title, year, posterUrl, rating, overview, tmdbId, imdbId, i
         if (url) window.open(url, '_blank', 'noopener,noreferrer');
     };
 
+    // Fallback gradient for missing/broken posters
+    const showFallback = !posterUrl || imageError;
+
     return (
         <motion.div
             className="group relative w-full aspect-[2/3] perspective-1000 cursor-pointer"
@@ -69,9 +73,21 @@ const MovieCard = ({ title, year, posterUrl, rating, overview, tmdbId, imdbId, i
                 {/* Internal Gradient Glow */}
                 <div className="absolute inset-0 bg-gradient-to-tr from-jarvis-cyan/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none" />
 
-                {/* Poster Image */}
+                {/* Poster Image or Fallback */}
                 <div className="absolute inset-0 z-0">
-                    <img src={posterUrl} alt={title} className="w-full h-full object-cover opacity-80 group-hover:opacity-100 transition-opacity duration-500 scale-100 group-hover:scale-105" />
+                    {showFallback ? (
+                        <div className="w-full h-full bg-gradient-to-br from-gray-900 via-gray-800 to-black flex flex-col items-center justify-center">
+                            <Film size={48} className="text-gray-700 mb-4" />
+                            <span className="text-gray-500 font-orbitron text-xs text-center px-4 uppercase tracking-wider">{title}</span>
+                        </div>
+                    ) : (
+                        <img
+                            src={posterUrl}
+                            alt={title}
+                            className="w-full h-full object-cover opacity-80 group-hover:opacity-100 transition-opacity duration-500 scale-100 group-hover:scale-105"
+                            onError={() => setImageError(true)}
+                        />
+                    )}
                     <div className="absolute inset-0 bg-gradient-to-t from-black via-transparent to-transparent opacity-90"></div>
                 </div>
 
@@ -126,8 +142,8 @@ const MovieCard = ({ title, year, posterUrl, rating, overview, tmdbId, imdbId, i
                     </div>
                 </div>
 
-                {/* Holographic Scanline Overlay */}
-                <div className="absolute inset-0 bg-[url('https://media.giphy.com/media/xT0xezQGU5xBeaKpDE/giphy.gif')] opacity-0 group-hover:opacity-10 mix-blend-overlay pointer-events-none transition-opacity duration-300"></div>
+                {/* Holographic Scanline Overlay (CSS-only) */}
+                <div className="absolute inset-0 opacity-0 group-hover:opacity-[0.08] mix-blend-overlay pointer-events-none transition-opacity duration-300" style={{ backgroundImage: 'repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,240,255,0.1) 2px, rgba(0,240,255,0.1) 4px)', backgroundSize: '100% 4px' }}></div>
                 <div className="absolute inset-0 border border-jarvis-cyan/0 group-hover:border-jarvis-cyan/50 transition-colors duration-300 rounded-xl pointer-events-none"></div>
             </div>
         </motion.div>

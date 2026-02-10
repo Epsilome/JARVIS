@@ -78,6 +78,18 @@ def reload_voice(new_voice: str = None):
         _STREAM = False
         return False
 
+def stop_speech():
+    """Stop any currently playing speech immediately."""
+    global _STREAM
+    if _STREAM and hasattr(_STREAM, 'stop'):
+        try:
+            _STREAM.stop()
+            logger.info("TTS Stopped by user.")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to stop TTS: {e}")
+    return False
+
 def speak(text: str):
     """Speaks the given text using local Kokoro engine."""
     

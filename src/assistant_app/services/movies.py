@@ -47,6 +47,7 @@ class Movie:
     imdb_rating: float | None
     overview: str
     poster_path: str | None = None
+    omdb_poster: str | None = None  # OMDb/IMDB poster (no watermarks)
 
 def _tmdb_get(path: str, params: dict, *, cache_ttl: int | None = None):
     """
@@ -83,18 +84,19 @@ def _tmdb_external_ids(tmdb_id: str) -> dict:
     return _tmdb_get(f"/movie/{tmdb_id}/external_ids", {}, cache_ttl=30 * 24 * 3600)
 
 
-def _omdb_rating(imdb_id: str) -> float | None:
+def _omdb_data(imdb_id: str) -> dict:
+    """Fetch rating and poster from OMDB. Returns {rating: float|None, poster: str|None}."""
     key = os.getenv("OMDB_API_KEY", "")
     if not key:
-        return None
+        return {"rating": None, "poster": None}
 
-    cache_key = {"imdb_id": imdb_id}
+    cache_key = {"imdb_id": imdb_id, "v": 2}  # v2 to bust old single-rating cache
     cache_file = _cache_path("omdb", cache_key)
 
     # 1. If cached, we return IMMEDIATELY (No sleep!)
     cached = _cache_load(cache_file, ttl_seconds=7 * 24 * 3600)
     if isinstance(cached, dict) and "rating" in cached:
-        return cached["rating"]
+        return cached
 
     try:
         r = requests.get(OMDB, params={"i": imdb_id, "apikey": key}, timeout=20)
@@ -106,11 +108,20 @@ def _omdb_rating(imdb_id: str) -> float | None:
         data = r.json()
         val = data.get("imdbRating")
         rating = float(val) if val and val != "N/A" else None
+        poster = data.get("Poster")
+        if poster == "N/A":
+            poster = None
+        result = {"rating": rating, "poster": poster}
     except Exception:
-        rating = None
+        result = {"rating": None, "poster": None}
 
-    _cache_save(cache_file, {"rating": rating})
-    return rating
+    _cache_save(cache_file, result)
+    return result
+
+
+def _omdb_rating(imdb_id: str) -> float | None:
+    """Legacy wrapper for just the rating."""
+    return _omdb_data(imdb_id).get("rating")
 
 
 def top_horror(limit: int = 20, year_from: int = 2000, min_votes: int = 200) -> list[Movie]:
@@ -137,11 +148,14 @@ def top_horror(limit: int = 20, year_from: int = 2000, min_votes: int = 200) -> 
 
         imdb_id = None
         imdb = None
+        omdb_poster = None
         try:
             ext = _tmdb_external_ids(tmdb_id)
             imdb_id = ext.get("imdb_id")
             if imdb_id:
-                imdb = _omdb_rating(imdb_id)
+                omdb_result = _omdb_data(imdb_id)
+                imdb = omdb_result.get("rating")
+                omdb_poster = omdb_result.get("poster")
         except Exception:
             pass
 
@@ -153,7 +167,8 @@ def top_horror(limit: int = 20, year_from: int = 2000, min_votes: int = 200) -> 
             tmdb_vote=tmdb_vote,
             imdb_rating=imdb,
             overview=m.get("overview") or "",
-            poster_path=m.get("poster_path")
+            poster_path=m.get("poster_path"),
+            omdb_poster=omdb_poster
         ))
     # Sort by IMDb when present, else TMDb
     out.sort(key=lambda x: (x.imdb_rating if x.imdb_rating is not None else x.tmdb_vote or 0), reverse=True)
@@ -185,11 +200,14 @@ def search_movies(query: str, limit: int = 20) -> list[Movie]:
 
         imdb_id = None
         imdb = None
+        omdb_poster = None
         try:
             ext = _tmdb_external_ids(tmdb_id)
             imdb_id = ext.get("imdb_id")
             if imdb_id:
-                imdb = _omdb_rating(imdb_id)
+                omdb_result = _omdb_data(imdb_id)
+                imdb = omdb_result.get("rating")
+                omdb_poster = omdb_result.get("poster")
         except Exception:
             pass
 
@@ -201,7 +219,8 @@ def search_movies(query: str, limit: int = 20) -> list[Movie]:
             tmdb_vote=tmdb_vote,
             imdb_rating=imdb,
             overview=m.get("overview") or "",
-            poster_path=m.get("poster_path")
+            poster_path=m.get("poster_path"),
+            omdb_poster=omdb_poster
         ))
     
     return out

@@ -69,11 +69,16 @@ export async function getReminders() {
     return res.json();
 }
 
-export async function createReminder(text, hour, minute) {
+export async function createReminder(text, hour, minute, frequency = 'daily', date = null, days = null, interval_minutes = null) {
+    const body = { text, hour, minute, frequency };
+    if (date) body.date = date;
+    if (days && days.length > 0) body.days = days;
+    if (interval_minutes) body.interval_minutes = interval_minutes;
+
     const res = await fetch(`${API_BASE}/api/reminders`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, hour, minute })
+        body: JSON.stringify(body)
     });
     if (!res.ok) throw new Error('Failed to create reminder');
     return res.json();
@@ -185,6 +190,14 @@ export async function stopWakeWord() {
 export async function getWakeWordStatus() {
     const res = await fetch(`${API_BASE}/api/wake-word/status`);
     if (!res.ok) throw new Error('Failed to get wake word status');
+    return res.json();
+}
+
+// ==================== TTS CONTROL ====================
+
+export async function stopTts() {
+    const res = await fetch(`${API_BASE}/api/tts/stop`, { method: 'POST' });
+    if (!res.ok) throw new Error('Failed to stop TTS');
     return res.json();
 }
 

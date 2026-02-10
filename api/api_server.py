@@ -59,6 +59,7 @@ app.add_middleware(
 class ChatRequest(BaseModel):
     message: str
     speak_response: bool = False  # If true, use Kokoro TTS to speak the response
+    voice: Optional[str] = None   # Override default voice (e.g. "af_bella" for Kokoro)
 
 class ChatResponse(BaseModel):
     response: str
@@ -155,7 +156,7 @@ async def get_movies(limit: int = 20, year_from: int = 2000, query: Optional[str
                 title=m.title,
                 year=m.year,
                 rating=m.imdb_rating or m.tmdb_vote,
-                poster=f"https://image.tmdb.org/t/p/w500{m.poster_path}" if m.poster_path else None,
+                poster=m.omdb_poster or (f"https://image.tmdb.org/t/p/w500{m.poster_path}" if m.poster_path else None),
                 overview=m.overview
             )
             for m in movies
@@ -225,31 +226,32 @@ async def unmark_movie_watched(imdb_id: str):
 
 
 
-def speak_dispatch(text: str):
+def speak_dispatch(text: str, voice: str = None):
     """
-    Dispatches TTS to the correct engine (Qwen or Kokoro) based on configured voice.
+    Dispatches TTS to Kokoro engine.
     """
     try:
-        # Read voice from settings/env
-        env_dict, _ = _read_env_file()
-        voice = env_dict.get('TTS_VOICE', 'af_bella')
+        if not voice:
+            env_dict, _ = _read_env_file()
+            voice = env_dict.get('TTS_VOICE', 'af_bella')
         
-        # Check if it's a Qwen voice (Simple names vs Kokoro's af_*)
-        # Qwen voices: Ryan, Aiden, Vivian, etc. (No underscores usually, except Uncle_Fu, Ono_Anna)
-        # But Kokoro IDs are snake_case starting with af_ or am_ or bf_ or bm_.
-        # We can detect Kokoro IDs by pattern or Qwen by list membership.
-        
-        is_qwen = voice in ["Ryan", "Aiden", "Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ono_Anna", "Sohee"]
-        
-        if is_qwen:
-            from assistant_app.adapters.nlu.tts_qwen import speak as speak_qwen
-            speak_qwen(text, voice=voice)
-        else:
-            from assistant_app.adapters.nlu.tts_kokoro import speak as speak_kokoro
-            speak_kokoro(text)
+        from assistant_app.adapters.nlu.tts_kokoro import speak as speak_kokoro
+        speak_kokoro(text)
             
     except Exception as e:
         logger.error(f"TTS Dispatch Error: {e}")
+
+
+@app.post("/api/tts/stop")
+async def stop_tts():
+    """Stop any currently playing TTS speech immediately."""
+    try:
+        from assistant_app.adapters.nlu.tts_kokoro import stop_speech
+        success = stop_speech()
+        return {"success": success, "message": "TTS Stopped" if success else "No active speech"}
+    except Exception as e:
+        logger.error(f"Stop TTS Error: {e}")
+        return {"success": False, "message": str(e)}
 
 
 @app.post("/api/chat", response_model=ChatResponse)
@@ -282,7 +284,7 @@ async def chat(request: ChatRequest):
             health = get_system_health()
             if request.speak_response:
                 loop = asyncio.get_running_loop()
-                loop.run_in_executor(None, speak_dispatch, str(health))
+                loop.run_in_executor(None, speak_dispatch, str(health), request.voice)
             return ChatResponse(response=str(health))
         
         # Fallback to Ollama LLM
@@ -293,7 +295,7 @@ async def chat(request: ChatRequest):
             # Speak response if requested (voice mode)
             if request.speak_response:
                 # Run TTS in background thread to not block response
-                loop.run_in_executor(None, speak_dispatch, response)
+                loop.run_in_executor(None, speak_dispatch, response, request.voice)
             return ChatResponse(response=response)
         else:
             return ChatResponse(response="I'm sorry, I couldn't process that request.", success=False)
@@ -363,13 +365,19 @@ async def get_prayer_times(city: str = "Casablanca", country: str = "MA"):
 
 class ReminderItem(BaseModel):
     job_id: str
+    text: Optional[str] = None  # Reminder text extracted from job kwargs
+    time: Optional[str] = None  # Formatted time like "10:15"
     trigger: str
     next_run: Optional[str] = None
 
 class ReminderCreate(BaseModel):
     text: str
-    hour: int
-    minute: int
+    hour: int = 0
+    minute: int = 0
+    frequency: str = "daily"  # "once", "daily", "weekly", "interval"
+    date: Optional[str] = None  # ISO date for one-time (e.g. "2026-02-10")
+    days: Optional[List[int]] = None  # Days of week for weekly (0=Mon, 6=Sun)
+    interval_minutes: Optional[int] = None  # For interval reminders (e.g. 120 = every 2 hours)
 
 class ReminderResponse(BaseModel):
     job_id: str
@@ -381,6 +389,7 @@ async def list_reminders():
     """Get all active reminders."""
     try:
         from assistant_app.interfaces.scheduler.scheduler import scheduler
+        import re
         
         # Ensure scheduler is started
         if not scheduler.running:
@@ -394,9 +403,49 @@ async def list_reminders():
                 next_run = str(j.next_run_time) if j.next_run_time else None
             except:
                 pass
+            
+            # Extract reminder text from kwargs (set by add_daily, add_cron, etc.)
+            text = None
+            if hasattr(j, 'kwargs') and j.kwargs:
+                text = j.kwargs.get('text')
+            elif hasattr(j, 'args') and j.args:
+                text = j.args[0] if j.args else None
+            
+            # Format trigger nicely
+            trigger_str = str(j.trigger) if j.trigger else "unknown"
+            time_str = None
+            
+            # Parse cron[hour='X', minute='Y'] -> "HH:MM"
+            cron_match = re.search(r"hour='(\d+)'.*minute='(\d+)'", trigger_str)
+            day_match = re.search(r"day_of_week='([^']+)'", trigger_str)
+            
+            if cron_match:
+                hour = int(cron_match.group(1))
+                minute = int(cron_match.group(2))
+                time_str = f"{hour:02d}:{minute:02d}"
+                
+                if day_match:
+                    # Weekly reminder
+                    day_names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+                    days_raw = day_match.group(1)
+                    if ',' in days_raw:
+                        day_indices = [int(d) for d in days_raw.split(',')]
+                        days_display = ', '.join([day_names[d] for d in day_indices])
+                    else:
+                        days_display = day_names[int(days_raw)] if days_raw.isdigit() else days_raw
+                    trigger_str = f"Weekly ({days_display}) at {time_str}"
+                else:
+                    trigger_str = f"Daily at {time_str}"
+            elif 'interval' in trigger_str.lower():
+                trigger_str = "Repeating"
+            elif 'date' in trigger_str.lower():
+                trigger_str = "One-time"
+            
             result.append(ReminderItem(
                 job_id=str(j.id) if j.id else "unknown",
-                trigger=str(j.trigger) if j.trigger else "unknown",
+                text=text,
+                time=time_str,
+                trigger=trigger_str,
                 next_run=next_run
             ))
         return result
@@ -406,15 +455,40 @@ async def list_reminders():
 
 @app.post("/api/reminders", response_model=ReminderResponse)
 async def create_reminder(reminder: ReminderCreate):
-    """Create a daily reminder at specified time."""
+    """Create a reminder with configurable frequency."""
     try:
-        from assistant_app.services.reminders import add_daily
-        result = add_daily(reminder.text, reminder.hour, reminder.minute)
+        from assistant_app.services.reminders import add_daily, add_once, add_weekly, add_recurring
+        from datetime import datetime
+        
+        freq = reminder.frequency.lower()
+        
+        if freq == "once":
+            # Parse date and combine with time
+            if not reminder.date:
+                raise HTTPException(status_code=400, detail="Date required for one-time reminder")
+            when = datetime.fromisoformat(f"{reminder.date}T{reminder.hour:02d}:{reminder.minute:02d}:00")
+            result = add_once(reminder.text, when)
+        elif freq == "weekly":
+            # Use days of week
+            if not reminder.days or len(reminder.days) == 0:
+                raise HTTPException(status_code=400, detail="Days required for weekly reminder")
+            result = add_weekly(reminder.text, reminder.hour, reminder.minute, reminder.days)
+        elif freq == "interval":
+            # Repeating every X minutes
+            if not reminder.interval_minutes or reminder.interval_minutes <= 0:
+                raise HTTPException(status_code=400, detail="Interval minutes required for interval reminder")
+            result = add_recurring(reminder.text, reminder.interval_minutes)
+        else:
+            # Default to daily
+            result = add_daily(reminder.text, reminder.hour, reminder.minute)
+        
         return ReminderResponse(
             job_id=result.job_id,
             message=result.message,
             when=result.when
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Create reminder error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -1171,22 +1245,10 @@ KOKORO_VOICES = [
     {"id": "bm_george", "name": "George (British Male)", "language": "en-gb"},
 ]
 
-# Qwen Voices
-QWEN_VOICES_LIST = [
-    {"id": "Ryan", "name": "Ryan (Dynamic Male)", "language": "en"},
-    {"id": "Aiden", "name": "Aiden (Sunny Male)", "language": "en"},
-    {"id": "Vivian", "name": "Vivian (Bright Female)", "language": "zh/en"},
-    {"id": "Serena", "name": "Serena (Warm Female)", "language": "zh/en"},
-    {"id": "Uncle_Fu", "name": "Uncle Fu (Deep Male)", "language": "zh/en"},
-    {"id": "Ono_Anna", "name": "Anna (Japanese Female)", "language": "ja"},
-    {"id": "Sohee", "name": "Sohee (Korean Female)", "language": "ko"},
-]
-
 @app.get("/api/config/voices")
 async def get_available_voices():
-    """Get list of available TTS voices. Qwen is prioritized."""
-    # Combine lists or just switch. For now, we append them.
-    return {"voices": QWEN_VOICES_LIST + KOKORO_VOICES}
+    """Get list of available Kokoro TTS voices."""
+    return {"voices": KOKORO_VOICES}
 
 
 # ==================== MAIN ====================
