@@ -264,18 +264,18 @@ def control_browser(action: str, query: str = None):
                  # Likely a search query that leaked into open_url
                  # Redirect to Google search instead of blocking
                  logger.info(f"Input '{query}' seems to be a search query. Redirecting to Google.")
-                 browser_manager.open_url(f"https://www.google.com/search?q={query}")
-                 return
-
-            # Ensure scheme
-            if not corrected_text.startswith("http"):
+                 corrected_text = f"https://www.google.com/search?q={query}"
+            elif not corrected_text.startswith("http"):
                 corrected_text = "https://" + corrected_text
 
-            # Use Playwright to navigate
-            browser_manager.open_url(corrected_text)
+            # Open in the user's default browser (not Playwright)
+            import webbrowser
+            logger.info(f"Opening URL in default browser: {corrected_text}")
+            webbrowser.open(corrected_text)
         else:
             # Just ensure browser is open
-            browser_manager.initialize()
+            import webbrowser
+            webbrowser.open("about:blank")
             
     elif act == "scroll_down":
         browser_manager.scroll("down")

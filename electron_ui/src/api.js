@@ -251,3 +251,34 @@ export async function getAvailableVoices() {
     if (!res.ok) throw new Error('Failed to get voices');
     return res.json();
 }
+
+// ==================== WEBSOCKET ====================
+
+export function connectWebSocket(onMessage) {
+    const ws = new WebSocket('ws://localhost:8000/api/ws');
+
+    ws.onopen = () => {
+        console.log('Connected to JARVIS WebSocket');
+    };
+
+    ws.onmessage = (event) => {
+        try {
+            const data = JSON.parse(event.data);
+            if (onMessage) onMessage(data);
+        } catch (e) {
+            console.error('Failed to parse WS message:', e);
+        }
+    };
+
+    ws.onclose = () => {
+        console.log('JARVIS WebSocket disconnected. Reconnecting in 3s...');
+        setTimeout(() => connectWebSocket(onMessage), 3000);
+    };
+
+    ws.onerror = (error) => {
+        console.error('WebSocket Error:', error);
+        ws.close();
+    };
+
+    return ws;
+}

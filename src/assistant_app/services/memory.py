@@ -1,6 +1,6 @@
 from sqlalchemy import String, Integer, Text
 from sqlalchemy.orm import Mapped, mapped_column, Session
-from assistant_app.adapters.persistence.db import Base, engine, SessionLocal
+from assistant_app.core.db import Base, engine, get_db_session
 
 class Pref(Base):
     __tablename__ = "prefs"
@@ -23,20 +23,20 @@ def init_memory():
     Base.metadata.create_all(bind=engine)
 
 def set_pref(key: str, value: str):
-    with SessionLocal() as db:
+    with get_db_session() as db:
         pref = db.query(Pref).filter(Pref.key == key).one_or_none()
         if pref: pref.value = value
         else: db.add(Pref(key=key, value=value))
         db.commit()
 
 def get_pref(key: str, default: str | None = None) -> str | None:
-    with SessionLocal() as db:
+    with get_db_session() as db:
         pref = db.query(Pref).filter(Pref.key == key).one_or_none()
         return pref.value if pref else default
 
 def update_profile_db(data: dict):
     """Updates the single user profile with the provided fields."""
-    with SessionLocal() as db:
+    with get_db_session() as db:
         # Assuming single user system for now
         profile = db.query(UserProfile).first()
         if not profile:
@@ -52,7 +52,7 @@ def update_profile_db(data: dict):
 
 def get_profile_db() -> dict:
     """Returns the user profile as a dictionary."""
-    with SessionLocal() as db:
+    with get_db_session() as db:
         profile = db.query(UserProfile).first()
         if not profile:
             return {}
@@ -74,19 +74,19 @@ class Note(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime, default=datetime.datetime.now)
 
 def add_note_db(content: str) -> str:
-    with SessionLocal() as db:
+    with get_db_session() as db:
         note = Note(content=content)
         db.add(note)
         db.commit()
         return f"Note saved with ID {note.id}."
 
 def get_notes_db() -> list[dict]:
-    with SessionLocal() as db:
+    with get_db_session() as db:
         notes = db.query(Note).order_by(Note.created_at.desc()).all()
         return [{"id": n.id, "content": n.content, "created_at": n.created_at.strftime("%Y-%m-%d %H:%M")} for n in notes]
 
 def delete_note_db(note_id: int) -> bool:
-    with SessionLocal() as db:
+    with get_db_session() as db:
         note = db.query(Note).filter(Note.id == note_id).one_or_none()
         if note:
             db.delete(note)
@@ -95,7 +95,7 @@ def delete_note_db(note_id: int) -> bool:
         return False
 
 def update_note_db(note_id: int, new_content: str) -> bool:
-    with SessionLocal() as db:
+    with get_db_session() as db:
         note = db.query(Note).filter(Note.id == note_id).one_or_none()
         if note:
             note.content = new_content

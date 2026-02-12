@@ -8,7 +8,8 @@ import os
 logger = logging.getLogger(__name__)
 
 # OpenWeatherMap API
-OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
+# Lazy load key in function to ensure env is ready
+
 OPENWEATHER_BASE_URL = "https://api.openweathermap.org/data/2.5/weather"
 
 # Weather icon mapping (OpenWeather icon codes to emoji)
@@ -31,11 +32,12 @@ async def get_weather(city: str = "Casablanca", country: str = "MA") -> dict:
     """
     try:
         async with httpx.AsyncClient() as client:
+            key = os.getenv("OPENWEATHER_API_KEY")
             response = await client.get(
                 OPENWEATHER_BASE_URL,
                 params={
                     "q": f"{city},{country}",
-                    "appid": OPENWEATHER_API_KEY,
+                    "appid": key,
                     "units": "metric",
                 },
                 timeout=10.0,
@@ -78,11 +80,12 @@ def get_weather_sync(city: str = "Casablanca", country: str | None = None) -> di
     
     try:
         with httpx.Client(timeout=10.0) as client:
+            key = os.getenv("OPENWEATHER_API_KEY")
             response = client.get(
                 OPENWEATHER_BASE_URL,
                 params={
                     "q": query,
-                    "appid": OPENWEATHER_API_KEY,
+                    "appid": key,
                     "units": "metric",
                 },
             )

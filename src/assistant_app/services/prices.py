@@ -3,8 +3,8 @@ import importlib, math, asyncio, inspect
 from typing import Iterable, List
 from loguru import logger
 from assistant_app.adapters.scrapers import SCRAPERS  # dict[str, scraper]
-from assistant_app.domain.benchmarks import value_score
-from assistant_app.domain.models import Product
+from assistant_app.models.benchmarks import value_score
+from assistant_app.models.models import Product
 from assistant_app.services.cache import load_store_results, save_store_results
 
 
@@ -26,19 +26,23 @@ def search_products(query: str, category: str = "general", country_hint: str = "
     
     # Use Async Search for parallel scraping (Performance Boost)
     # We wrap it in asyncio.run() because this function is called synchronously by tools/CLI
+    loop = None
     try:
         # Check if we are already in an event loop (unlikely for sync CLI/Tools, but possible)
         try:
             loop = asyncio.get_running_loop()
-            if loop.is_running():
-                # We are in an async context, but this function is sync.
-                # Ideally we should strictly separate sync/async paths.
-                # For now, falling back to sync search_all to avoid "This event loop is already running"
-                results = search_all(final_query, country_hint=country_hint)
-            else:
-                results = asyncio.run(search_all_async(final_query))
         except RuntimeError:
-             results = asyncio.run(search_all_async(final_query))
+            loop = None
+            
+        if loop and loop.is_running():
+            # We are in an async context, but this function is sync.
+            # Ideally we should strictly separate sync/async paths.
+            # For now, falling back to sync search_all to avoid "This event loop is already running"
+            results = search_all(final_query, country_hint=country_hint)
+        else:
+            results = asyncio.run(search_all_async(final_query))
+    except RuntimeError:
+         results = asyncio.run(search_all_async(final_query))
     except Exception as e:
         logger.warning(f"Async search failed, falling back to sync: {e}")
         results = search_all(final_query, country_hint=country_hint)

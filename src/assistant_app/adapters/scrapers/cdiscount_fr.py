@@ -1,10 +1,10 @@
 from __future__ import annotations
 import asyncio, re
 from bs4 import BeautifulSoup
-from assistant_app.domain.models import Product
+from assistant_app.models.models import Product
 from assistant_app.adapters.scrapers.browser import browser, safe_goto
-from assistant_app.domain.specs import parse_price_eur
-from assistant_app.domain.benchmarks import match_cpu, match_gpu, parse_tgp_w
+from assistant_app.models.specs import parse_price_eur
+from assistant_app.models.benchmarks import match_cpu, match_gpu, parse_tgp_w
 
 SEARCH_URL = "https://www.cdiscount.com/search/10/{query}.html#_his_"
 SEARCH_URL_PAGED = "https://www.cdiscount.com/search/10/{query}.html?page={page}#_his_"

@@ -1,7 +1,7 @@
 import json, os, time, requests, hashlib
 from dataclasses import dataclass
 from pathlib import Path
-from assistant_app.config.settings import settings
+from assistant_app.core.settings import settings
 
 TMDB = "https://api.themoviedb.org/3"
 OMDB = "https://www.omdbapi.com"

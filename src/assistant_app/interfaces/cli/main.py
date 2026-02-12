@@ -56,14 +56,14 @@ from assistant_app.adapters.system_control import (
 )
 
 from assistant_app.services.prayer import get_today_timings, schedule_today_prayers
-from assistant_app.config.settings import settings
+from assistant_app.core.settings import settings
 
-from assistant_app.domain.benchmarks import is_gpu_at_least_5060
-from assistant_app.domain.benchmarks import value_score
-from assistant_app.domain.benchmarks import value_breakdown
-from assistant_app.domain.benchmarks import value_score_work
-from assistant_app.domain.benchmarks_loader import refresh_cpu_cache
-from assistant_app.domain.benchmarks_loader import refresh_gpu_cache
+from assistant_app.models.benchmarks import is_gpu_at_least_5060
+from assistant_app.models.benchmarks import value_score
+from assistant_app.models.benchmarks import value_breakdown
+from assistant_app.models.benchmarks import value_score_work
+from assistant_app.models.benchmarks_loader import refresh_cpu_cache
+from assistant_app.models.benchmarks_loader import refresh_gpu_cache
 
 from assistant_app.services.prices import search_all, search_all_async
 

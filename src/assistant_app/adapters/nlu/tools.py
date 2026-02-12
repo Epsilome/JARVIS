@@ -55,12 +55,12 @@ try:
 except ImportError:
     DBGPU = None
 
-from assistant_app.domain.benchmarks import get_cpu_specs, get_gpu_specs, get_cached_specs, save_cached_specs
+from assistant_app.models.benchmarks import get_cpu_specs, get_gpu_specs, get_cached_specs, save_cached_specs
 from assistant_app.services.prices import search_products
 from assistant_app.adapters.scrapers.specs import search_specs
-from assistant_app.domain.cpu_registry import LaptopCPUBase
-from assistant_app.domain.ram_registry import RAMRegistry
-from assistant_app.domain.ssd_registry import SSDRegistry
+from assistant_app.models.cpu_registry import LaptopCPUBase
+from assistant_app.models.ram_registry import RAMRegistry
+from assistant_app.models.ssd_registry import SSDRegistry
 
 
 from assistant_app.adapters.system_control import (
@@ -217,7 +217,7 @@ def lookup_detailed_specs(product_name: str) -> str:
 
     if is_ram_query:
         try:
-            from assistant_app.domain.ram_registry import RAMRegistry
+            from assistant_app.models.ram_registry import RAMRegistry
             ram_reg = RAMRegistry.get_instance()
             clean_q = product_name.lower().replace("specs of", "").replace("specs", "").strip()
             ram_data = ram_reg.get_ram(clean_q)
@@ -337,7 +337,7 @@ def get_live_price(product: str, category: str = "general", price_max: float = N
             return "No live prices found."
         
         # Scoring System with detailed breakdown
-        from assistant_app.domain.benchmarks import value_breakdown, match_cpu, match_gpu
+        from assistant_app.models.benchmarks import value_breakdown, match_cpu, match_gpu
         
         # Filter by price_max if provided
         if price_max:

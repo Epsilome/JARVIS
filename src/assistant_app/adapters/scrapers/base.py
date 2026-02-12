@@ -1,5 +1,5 @@
 from typing import Protocol, List
-from assistant_app.domain.models import Product
+from assistant_app.models.models import Product
 
 class Scraper(Protocol):
     store: str

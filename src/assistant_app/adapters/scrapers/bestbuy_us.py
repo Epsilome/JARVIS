@@ -2,8 +2,8 @@
 from __future__ import annotations
 import os, math, requests
 from typing import Iterable, List
-from assistant_app.domain.models import Product
-from assistant_app.domain.benchmarks import match_cpu, match_gpu, parse_tgp_w
+from assistant_app.models.models import Product
+from assistant_app.models.benchmarks import match_cpu, match_gpu, parse_tgp_w
 
 BESTBUY_API = "https://api.bestbuy.com/v1/products"
 # Laptops category id per Best Buy docs

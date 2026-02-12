@@ -14,7 +14,8 @@ if exist ".venv\Scripts\activate.bat" (
     echo No .venv found, attempting global python...
 )
 
-python -m assistant_app.interfaces.gui.main
+echo Starting JARVIS API Server...
+python src\assistant_app\controllers\api_server.py
 
 if %ERRORLEVEL% NEQ 0 (
     echo.

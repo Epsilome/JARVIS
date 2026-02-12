@@ -1,9 +1,8 @@
 import logging
-try:
-    from RealtimeTTS import TextToAudioStream, KokoroEngine
-    REALTIMETTS_AVAILABLE = True
-except ImportError:
-    REALTIMETTS_AVAILABLE = False
+
+# Defer RealtimeTTS import to avoid startup hangs/DLL errors
+REALTIMETTS_AVAILABLE = True 
+
 
 logger = logging.getLogger(__name__)
 
@@ -12,13 +11,21 @@ _ENGINE = None
 
 def _get_stream():
     """Singleton to initialize the heavy Kokoro engine once."""
-    global _STREAM, _ENGINE
+    global _STREAM, _ENGINE, REALTIMETTS_AVAILABLE
     if not REALTIMETTS_AVAILABLE:
         return None
         
     if _STREAM is None:
         try:
             import os
+            # Defer imports
+            try:
+                from RealtimeTTS import TextToAudioStream, KokoroEngine
+            except ImportError as e:
+                logger.error(f"RealtimeTTS/Kokoro not installed or compatible: {e}")
+                REALTIMETTS_AVAILABLE = False
+                return None
+
             voice = os.getenv("TTS_VOICE", "af_bella")
             logger.info(f"Initializing Kokoro TTS Engine (Local) - CPU Forced (Eco Mode) - Voice: {voice}...")
             # Force CPU usage by hiding CUDA from Torch (Kokoro uses torch internally)
@@ -52,29 +59,65 @@ def reload_voice(new_voice: str = None):
     
     try:
         import os
+        from RealtimeTTS import TextToAudioStream, KokoroEngine
         voice = new_voice or os.getenv("TTS_VOICE", "af_bella")
+        
+        # Validate voice name format (Kokoro usually expects 'af_bella', 'af_nicole', etc.)
+        if not voice.startswith("af_") and not voice.startswith("bf_"):
+            # Auto-fix common names if user just sends "nicole"
+            if voice.lower() == "nicole": voice = "af_nicole"
+            elif voice.lower() == "bella": voice = "af_bella"
+            elif voice.lower() == "sarah": voice = "af_sarah"
+            elif voice.lower() == "sky": voice = "af_sky"
+            elif voice.lower() == "adam": voice = "am_adam"
+            elif voice.lower() == "michael": voice = "am_michael"
+        
         logger.info(f"Reloading Kokoro TTS Engine with voice: {voice}...")
         
         # Clean up existing engine
         if _STREAM:
             try:
-                _STREAM.stop()
+                if _STREAM.is_playing():
+                    _STREAM.stop()
             except:
                 pass
+        
+        # Explicitly delete/gc to free resources if possible
+        import gc
         _STREAM = None
         _ENGINE = None
+        gc.collect()
         
-        # Force CPU usage
+        # Force CPU usage (Safety for concurrency with Whisper/Ollama on GPU)
         import torch
-        torch.cuda.is_available = lambda: False
+        if torch.cuda.is_available():
+            torch.cuda.is_available = lambda: False
         
         # Reinitialize with new voice
-        _ENGINE = KokoroEngine(voice=voice)
-        _STREAM = TextToAudioStream(_ENGINE)
-        logger.info(f"Kokoro TTS reloaded with voice: {voice}")
+        try:
+            logger.info(f"Attempting to load voice '{voice}'...")
+            _ENGINE = KokoroEngine(voice=voice)
+            _STREAM = TextToAudioStream(_ENGINE)
+        except Exception as init_error:
+            logger.error(f"KokoroEngine Init Failed for '{voice}': {init_error}")
+            # Try falling back to 'af_bella' if nicole failed, before giving up completely
+            if voice != "af_bella":
+                logger.warning("Retrying with default voice 'af_bella'...")
+                _ENGINE = KokoroEngine(voice="af_bella")
+                _STREAM = TextToAudioStream(_ENGINE)
+                voice = "af_bella" # Update voice var for env
+            else:
+                raise init_error
+
+        # Update env var for persistence in this session
+        os.environ["TTS_VOICE"] = voice
+        
+        logger.info(f"Kokoro TTS reloaded successfully with voice: {voice}")
         return True
     except Exception as e:
-        logger.error(f"Failed to reload Kokoro: {e}")
+        logger.error(f"Failed to reload Kokoro with voice {new_voice}: {e}")
+        # Don't set _STREAM to False immediately, try to keep old one if possible?
+        # But if we failed, state is likely corrupted.
         _STREAM = False
         return False
 
@@ -90,8 +133,11 @@ def stop_speech():
             logger.error(f"Failed to stop TTS: {e}")
     return False
 
-def speak(text: str):
-    """Speaks the given text using local Kokoro engine."""
+import threading
+
+def _speak_worker(text: str):
+    """Actual synchronous synthesis and playback, running in a thread."""
+    global _STREAM
     
     # 1. Try Kokoro
     stream = _get_stream()
@@ -121,15 +167,21 @@ def speak(text: str):
             if not clean_text: return
             
             logger.info(f"Speaking (Kokoro): {clean_text[:50]}...")
+            
+            # Stop previous if any (though we might be running in parallel, 
+            # ideally we should have a queue, but strict interruption is okay for now)
+            if stream.is_playing():
+                stream.stop()
+
             stream.feed(clean_text)
             stream.play() # Blocking playback
             return
         except KeyboardInterrupt:
             logger.info("Speech interrupted by user.")
-            stream.stop()
-            # Re-raise to ensure the main loop knows to stop if needed, 
-            # or swallow if we just want to stop talking but keep app running?
-            # User said "stop the assistant when he is talking", usually implies stopping that response.
+            try:
+                stream.stop()
+            except:
+                pass
             return
         except Exception as e:
             logger.error(f"Kokoro Error: {e}")
@@ -144,3 +196,9 @@ def speak(text: str):
         engine.runAndWait()
     except Exception as e:
         logger.error(f"Fallback TTS failed: {e}")
+
+def speak(text: str):
+    """Speaks the given text using local Kokoro engine (Non-blocking)."""
+    # Create a thread for the heavy lifting
+    t = threading.Thread(target=_speak_worker, args=(text,), daemon=True)
+    t.start()

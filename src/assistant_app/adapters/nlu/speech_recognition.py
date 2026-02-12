@@ -24,8 +24,8 @@ except Exception:
 logger = logging.getLogger(__name__)
 
 # Initialize Whisper Model (Lazy loading or global)
-# User requested "distil-large-v3" for best balance of accuracy, VRAM, and speed (GPU).
-MODEL_SIZE = "systran/faster-distil-whisper-large-v3" 
+# User requested "distil-small.en" for instant latency (sub-1s).
+MODEL_SIZE = "systran/faster-distil-whisper-small.en" 
 _model = None
 
 def get_model():
@@ -34,13 +34,19 @@ def get_model():
         logger.info(f"Loading Faster Whisper model ({MODEL_SIZE})...")
         from faster_whisper import WhisperModel
         
-        # GPU Execution (Requires cuDNN 9.x DLLs in PATH)
+        # GPU Execution
         try:
-            logger.info("Initializing STT on GPU (CUDA INT8_FLOAT16)...")
-            _model = WhisperModel(MODEL_SIZE, device="cuda", compute_type="int8_float16")
+            import torch
+            if torch.cuda.is_available():
+                # RTX 50-series/Blackwell prefers float16 or int8 over int8_float16
+                logger.info(f"Initializing STT on GPU (CUDA FLOAT16) - Device: {torch.cuda.get_device_name(0)}")
+                # Try float16 first (best speed/compatibility for newer GPUs)
+                _model = WhisperModel(MODEL_SIZE, device="cuda", compute_type="float16")
+            else:
+                raise RuntimeError("Torch says CUDA not available")
         except Exception as e:
             logger.error(f"Failed to load Whisper on GPU: {e}")
-            logger.warning("Falling back to CPU (INT8)...")
+            logger.warning("Falling back to CPU (INT8). This will be slower.")
             _model = WhisperModel(MODEL_SIZE, device="cpu", compute_type="int8")
     return _model
 
@@ -92,7 +98,16 @@ class VoiceListener:
             model = get_model()
             # Context prompting: Biases the model to recognize specific terms
             prompt = "JARVIS context: eFootball, Steam, Valorant, Discord, launch application, Spotify, Chrome, system status."
-            segments, info = model.transcribe(tmp_path, beam_size=5, initial_prompt=prompt)
+            
+            # Greedy Search (beam_size=1) for maximum speed
+            segments, info = model.transcribe(
+                tmp_path, 
+                beam_size=1, 
+                best_of=1,
+                vad_filter=True,
+                vad_parameters=dict(min_silence_duration_ms=500),
+                initial_prompt=prompt
+            )
             text = " ".join([segment.text for segment in segments]).strip()
             
             if text:

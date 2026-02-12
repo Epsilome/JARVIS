@@ -17,10 +17,12 @@ import asyncio
 
 # Load .env file for environment variables
 from dotenv import load_dotenv
-load_dotenv()
+# Explicitly load .env from project root
+env_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..', '.env'))
+load_dotenv(dotenv_path=env_path)
 
 # Add src to path so we can import assistant_app
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../../')))
 
 # Import scheduled jobs (auto-registers daily cache refresh)
 try:
@@ -28,11 +30,12 @@ try:
 except ImportError:
     pass  # Should not happen, but safe to ignore if file missing
 
-from fastapi import FastAPI, HTTPException, Body
+from fastapi import FastAPI, HTTPException, Body, WebSocket, WebSocketDisconnect, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 import logging
+import json
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -82,6 +85,28 @@ class SystemHealth(BaseModel):
     disk: float
     gpu: Optional[float] = None
 
+# ==================== WEBSOCKETS MANAGER ====================
+
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: List[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        self.active_connections.remove(websocket)
+
+    async def broadcast(self, message: str):
+        for connection in self.active_connections:
+            try:
+                await connection.send_text(message)
+            except:
+                pass
+
+manager = ConnectionManager()
+
 # ==================== ENDPOINTS ====================
 
 @app.get("/api/status")
@@ -91,7 +116,7 @@ async def get_status():
 
 
 @app.get("/api/system", response_model=SystemHealth)
-async def get_system_stats():
+def get_system_stats():
     """Get system health statistics (CPU, RAM, Battery, Disk)."""
     try:
         import psutil
@@ -140,7 +165,7 @@ async def get_system_stats():
 
 
 @app.get("/api/movies", response_model=list[MovieItem])
-async def get_movies(limit: int = 20, year_from: int = 2000, query: Optional[str] = None):
+def get_movies(limit: int = 20, year_from: int = 2000, query: Optional[str] = None):
     """Fetch top horror movies or search TMDB."""
     try:
         from assistant_app.services.movies import top_horror, search_movies
@@ -182,7 +207,7 @@ class MovieMarkRequest(BaseModel):
     year: str = ""
 
 @app.get("/api/movies/watched", response_model=list[MovieWatchedItem])
-async def get_watched_movies():
+def get_watched_movies():
     """Get all movies marked as watched."""
     try:
         from assistant_app.services.movies_seen import all_seen
@@ -202,7 +227,7 @@ async def get_watched_movies():
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/movies/watched")
-async def mark_movie_watched(movie: MovieMarkRequest):
+def mark_movie_watched(movie: MovieMarkRequest):
     """Mark a movie as watched."""
     try:
         from assistant_app.services.movies_seen import mark_seen
@@ -213,7 +238,7 @@ async def mark_movie_watched(movie: MovieMarkRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.delete("/api/movies/watched/{imdb_id}")
-async def unmark_movie_watched(imdb_id: str):
+def unmark_movie_watched(imdb_id: str):
     """Remove a movie from watched list."""
     try:
         from assistant_app.services.movies_seen import unmark_seen
@@ -254,6 +279,61 @@ async def stop_tts():
         return {"success": False, "message": str(e)}
 
 
+@app.post("/api/stt")
+async def speech_to_text(file: UploadFile = File(...)):
+    """Transcribe audio using local Whisper model."""
+    import tempfile
+    tmp_path = None
+    try:
+        # Save uploaded audio to temp file
+        audio_data = await file.read()
+        suffix = ".webm" if "webm" in (file.content_type or "") else ".wav"
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            tmp.write(audio_data)
+            tmp_path = tmp.name
+        
+        # Transcribe with Whisper (with VAD filter to skip silence)
+        from assistant_app.adapters.nlu.speech_recognition import get_model
+        model = get_model()
+        prompt = "JARVIS context: eFootball, Steam, Valorant, Discord, launch application, Spotify, Chrome, system status."
+        segments, info = model.transcribe(
+            tmp_path,
+            beam_size=5,
+            initial_prompt=prompt,
+            vad_filter=True,              # Skip silent sections
+            vad_parameters=dict(
+                min_speech_duration_ms=500,   # Ignore speech shorter than 500ms
+                min_silence_duration_ms=300,
+            ),
+            no_speech_threshold=0.6,       # Higher = stricter silence rejection
+        )
+        text = " ".join([segment.text for segment in segments]).strip()
+        
+        # Filter common Whisper hallucinations (outputs when hearing silence/noise)
+        HALLUCINATIONS = {
+            "thank you", "thanks", "thank you.", "thanks.", "thank you for watching",
+            "thanks for watching", "thank you for watching.", "thanks for watching.",
+            "you", "bye", "bye.", "goodbye", "goodbye.", "the end", "the end.",
+            "subscribe", "like and subscribe", "see you next time",
+        }
+        if text.lower().strip().rstrip('.!,') in {h.rstrip('.!,') for h in HALLUCINATIONS}:
+            logger.info(f"STT filtered hallucination: '{text}'")
+            text = ""
+        
+        logger.info(f"STT Result: '{text}'")
+        return {"text": text, "success": bool(text)}
+    except Exception as e:
+        logger.error(f"STT Error: {e}")
+        return {"text": "", "success": False, "error": str(e)}
+    finally:
+        if tmp_path:
+            import os
+            try:
+                os.remove(tmp_path)
+            except:
+                pass
+
+
 @app.post("/api/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest):
     """Process a chat message through JARVIS."""
@@ -265,16 +345,18 @@ async def chat(request: ChatRequest):
         if not message:
             return ChatResponse(response="Please provide a message.", success=False)
         
+        await manager.broadcast(json.dumps({"type": "status", "content": "thinking"}))
+        
         # Simple keyword handling for common commands
         msg_lower = message.lower()
         
         # Prayer times
         if any(k in msg_lower for k in ["prayer", "fajr", "isha", "maghrib"]):
             from assistant_app.services.prayer import get_today_timings
-            from assistant_app.config.settings import settings
+            from assistant_app.core.settings import settings
             city = settings.DEFAULT_CITY or "Casablanca"
             country = settings.DEFAULT_COUNTRY or "MA"
-            times = get_today_timings(city, country, 2, 0)
+            times = await get_today_timings(city, country, 2, 0)
             prayer_str = ", ".join([f"{k}: {times[k]}" for k in ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"]])
             return ChatResponse(response=f"Prayer times for {city}: {prayer_str}")
         
@@ -288,14 +370,15 @@ async def chat(request: ChatRequest):
             return ChatResponse(response=str(health))
         
         # Fallback to Ollama LLM
-        loop = asyncio.get_running_loop()
-        response = await loop.run_in_executor(None, ask_ollama, message)
+        # Refactored to direct await as ask_ollama is now async
+        response = await ask_ollama(message)
         
         if response:
             # Speak response if requested (voice mode)
             if request.speak_response:
                 # Run TTS in background thread to not block response
-                loop.run_in_executor(None, speak_dispatch, response, request.voice)
+                current_loop = asyncio.get_running_loop()
+                current_loop.run_in_executor(None, speak_dispatch, response, request.voice)
             return ChatResponse(response=response)
         else:
             return ChatResponse(response="I'm sorry, I couldn't process that request.", success=False)
@@ -318,8 +401,8 @@ class WeatherResponse(BaseModel):
 async def get_weather(city: str = "Casablanca", country: str = "MA"):
     """Get current weather for a city."""
     try:
-        from assistant_app.services.weather_service import get_weather_sync
-        w = get_weather_sync(city, country)
+        from assistant_app.services.weather_service import get_weather
+        w = await get_weather(city, country)
         return WeatherResponse(
             city=w['city'],
             temp=w['temp'],
@@ -347,7 +430,7 @@ async def get_prayer_times(city: str = "Casablanca", country: str = "MA"):
     """Get today's prayer times for a city."""
     try:
         from assistant_app.services.prayer import get_today_timings
-        times = get_today_timings(city, country, 2, 0)
+        times = await get_today_timings(city, country, 2, 0)
         return PrayerTimesResponse(
             city=city,
             fajr=times.get("Fajr", ""),
@@ -385,7 +468,7 @@ class ReminderResponse(BaseModel):
     when: str
 
 @app.get("/api/reminders", response_model=list[ReminderItem])
-async def list_reminders():
+def list_reminders():
     """Get all active reminders."""
     try:
         from assistant_app.interfaces.scheduler.scheduler import scheduler
@@ -454,7 +537,7 @@ async def list_reminders():
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/reminders", response_model=ReminderResponse)
-async def create_reminder(reminder: ReminderCreate):
+def create_reminder(reminder: ReminderCreate):
     """Create a reminder with configurable frequency."""
     try:
         from assistant_app.services.reminders import add_daily, add_once, add_weekly, add_recurring
@@ -494,7 +577,7 @@ async def create_reminder(reminder: ReminderCreate):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.delete("/api/reminders/{job_id}")
-async def delete_reminder(job_id: str):
+def delete_reminder(job_id: str):
     """Cancel a reminder by job ID."""
     try:
         from assistant_app.services.reminders import cancel
@@ -516,7 +599,7 @@ class NoteCreate(BaseModel):
     content: str
 
 @app.get("/api/notes", response_model=list[NoteItem])
-async def list_notes():
+def list_notes():
     """Get all saved notes."""
     try:
         from assistant_app.services.memory import get_notes_db
@@ -527,7 +610,7 @@ async def list_notes():
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/notes")
-async def create_note(note: NoteCreate):
+def create_note(note: NoteCreate):
     """Create a new note."""
     try:
         from assistant_app.services.memory import add_note_db
@@ -538,7 +621,7 @@ async def create_note(note: NoteCreate):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.delete("/api/notes/{note_id}")
-async def delete_note(note_id: int):
+def delete_note(note_id: int):
     """Delete a note by ID."""
     try:
         from assistant_app.services.memory import delete_note_db
@@ -555,7 +638,7 @@ class VolumeRequest(BaseModel):
     level: int  # 0-100
 
 @app.post("/api/volume")
-async def set_volume(request: VolumeRequest):
+def set_volume(request: VolumeRequest):
     """Set system volume level (0-100)."""
     try:
         from assistant_app.adapters.system_control import set_volume as sys_set_volume
@@ -566,7 +649,7 @@ async def set_volume(request: VolumeRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/media/{action}")
-async def control_media(action: str):
+def control_media(action: str):
     """Control media playback. Actions: play_pause, next, prev, stop, mute"""
     try:
         from assistant_app.adapters.system_control import control_media as sys_control_media
@@ -664,7 +747,7 @@ async def search_laptops(query: str = "", category: str = "gaming", budget: int 
     """Search for laptops with value scoring."""
     try:
         from assistant_app.services.prices import search_products
-        from assistant_app.domain.benchmarks import value_breakdown, match_cpu, match_gpu
+        from assistant_app.models.benchmarks import value_breakdown, match_cpu, match_gpu
         import re
         
         # Build search query - ALWAYS include laptop keywords
@@ -914,10 +997,10 @@ class HardwareCompareResponse(BaseModel):
 
 @app.get("/api/hardware/search", response_model=HardwareSearchResponse)
 async def search_hardware(query: str, type: str = "all"):
-    """Search for hardware components by name."""
+    """Search for hardware components by name using the database."""
     try:
-        from assistant_app.domain.benchmarks import (
-            GPU_ALIASES, gpu_score, cpu_score, get_gpu_specs, get_cpu_specs
+        from assistant_app.models.benchmarks import (
+            search_cpus, search_gpus, get_cpu_specs, get_gpu_specs
         )
         
         results = []
@@ -925,55 +1008,50 @@ async def search_hardware(query: str, type: str = "all"):
         
         if len(query_lower) < 2:
             return HardwareSearchResponse(query=query, results=[], count=0)
-        
-        # Search GPUs first (most common use case)
-        if type in ["all", "gpu"]:
-            # Search GPU_ALIASES
-            for short_name, full_name in GPU_ALIASES.items():
-                if query_lower in short_name or query_lower in full_name.lower():
-                    score = gpu_score(full_name) or 0
-                    specs = get_gpu_specs(full_name) or {}
-                    results.append(HardwareItem(
-                        name=short_name.upper(),
-                        type="gpu",
-                        score=score,
-                        specs={
-                            "full_name": full_name,
-                            "vram": specs.get("vram"),
-                            "tdp": specs.get("tdp")
-                        }
-                    ))
-        
-        # Search CPUs - common patterns
+            
+        # Search CPUs
         if type in ["all", "cpu"]:
-            # Common CPU patterns to search
-            cpu_patterns = [
-                "i9-14900", "i9-13900", "i7-14700", "i7-13700", "i7-12700",
-                "i5-14600", "i5-13600", "i5-12600", "i5-14400", "i5-13400",
-                "ryzen 9 7945hx", "ryzen 9 7940hx", "ryzen 7 7840hs", "ryzen 7 7840hx",
-                "ryzen 7 7735hs", "ryzen 5 7640hs", "ryzen 5 7535hs",
-                "ultra 9 185h", "ultra 7 155h", "ultra 5 125h",
-            ]
-            for cpu_name in cpu_patterns:
-                if query_lower in cpu_name.lower():
-                    score = cpu_score(cpu_name) or 0
-                    specs = get_cpu_specs(cpu_name) or {}
-                    results.append(HardwareItem(
-                        name=cpu_name.upper(),
-                        type="cpu",
-                        score=score,
-                        specs=specs
-                    ))
+            cpu_matches = search_cpus(query_lower, limit=20)
+            for row in cpu_matches:
+                results.append(HardwareItem(
+                    name=row['name'],
+                    type="cpu",
+                    score=float(row['mark']),
+                    specs={
+                        "cores": row.get("cores"),
+                        "socket": row.get("socket"),
+                        "tdp": row.get("tdp"),
+                        "clock": row.get("clock")
+                    }
+                ))
+
+        # Search GPUs
+        if type in ["all", "gpu"]:
+            gpu_matches = search_gpus(query_lower, limit=20)
+            for row in gpu_matches:
+                results.append(HardwareItem(
+                    name=row['name'],
+                    type="gpu",
+                    score=float(row['mark']),
+                    specs={
+                        "vram": row.get("memory_size_gb"),
+                        "tdp": row.get("tdp"),
+                        "samples": row.get("samples")
+                    }
+                ))
         
-        # Sort by score descending, remove zero scores
-        results = [r for r in results if r.score and r.score > 0]
+        # Sort by score descending
         results.sort(key=lambda x: x.score or 0, reverse=True)
         
         return HardwareSearchResponse(
             query=query,
-            results=results[:30],
+            results=results[:50],
             count=len(results)
         )
+
+    except Exception as e:
+        logger.error(f"Hardware search error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
     except Exception as e:
         logger.error(f"Hardware search error: {e}")
         import traceback
@@ -984,7 +1062,7 @@ async def search_hardware(query: str, type: str = "all"):
 async def compare_hardware(names: list[str] = Body(...)):
     """Compare multiple hardware items by name."""
     try:
-        from assistant_app.domain.benchmarks import get_cpu_specs, get_gpu_specs
+        from assistant_app.models.benchmarks import get_cpu_specs, get_gpu_specs
         
         results = []
         for name in names[:4]:  # Max 4 items
@@ -1032,7 +1110,8 @@ async def get_hardware_database(type: str = "all", limit: int = 100):
     import csv
     from pathlib import Path
     
-    base_path = Path(__file__).parent.parent / "data"
+    # Go up to JARVIS project root (controllers -> assistant_app -> src -> JARVIS)
+    base_path = Path(__file__).resolve().parents[3] / "data"
     cpus, gpus, ssds, ram_items = [], [], [], []
     
     try:
@@ -1158,7 +1237,8 @@ class ConfigUpdate(BaseModel):
 
 def _read_env_file():
     """Read .env file as dict."""
-    env_path = os.path.join(os.path.dirname(__file__), '..', '.env')
+    # Point to D:\JARVIS\.env (3 levels up from controllers)
+    env_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..', '.env'))
     env_dict = {}
     if os.path.exists(env_path):
         with open(env_path, 'r') as f:
@@ -1192,7 +1272,7 @@ async def get_config():
             tts_model='Kokoro',  # Kokoro TTS engine
             api_keys_status={
                 "tmdb": bool(env_dict.get('TMDB_API_KEY')),
-                "weather": bool(env_dict.get('DEFAULT_CITY')),  # Weather works via wttr.in without API key
+                "weather": bool(os.getenv("OPENWEATHER_API_KEY")), # OpenWeatherMap API
                 "porcupine": bool(env_dict.get('PORCUPINE_ACCESS_KEY')),
                 "tavily": bool(env_dict.get('TAVILY_API_KEY')),
             }
@@ -1258,3 +1338,15 @@ if __name__ == "__main__":
     print("🚀 Starting JARVIS API Server...")
     uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")
 
+# ==================== WEBSOCKETS ====================
+
+@app.websocket("/api/ws")
+async def websocket_endpoint(websocket: WebSocket):
+    await manager.connect(websocket)
+    try:
+        while True:
+            data = await websocket.receive_text()
+            # Echo or process commands
+            # await websocket.send_text(f"Message text was: {data}")
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)

@@ -1,5 +1,5 @@
 import re
-from assistant_app.domain.benchmarks import match_gpu  
+from assistant_app.models.benchmarks import match_gpu  
 
 _PRICE_TOKEN = re.compile(
     r'\d(?:[\d\u00A0\u202F ]{0,6})(?:[.,]\d{1,2})?\s*€',

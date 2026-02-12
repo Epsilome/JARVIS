@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Mic, Home, Settings, Activity, Bell, FileText, Film, Send, Laptop, Scale } from 'lucide-react';
 import VoiceVisualizer from './components/VoiceVisualizer';
@@ -154,6 +154,7 @@ const SystemMonitor = ({ stats, loading }) => {
 const App = () => {
     const [activeTab, setActiveTab] = useState('home');
     const [isListening, setIsListening] = useState(false);
+    const mediaRecorderRef = useRef(null);
     const [apiStatus, setApiStatus] = useState('checking');
     const [messages, setMessages] = useState([
         { sender: 'jarvis', text: 'Protocol 7 initiated. Cyber-security subsystems are online. Awaiting directive.' },
@@ -376,95 +377,150 @@ const App = () => {
         }
     };
 
-    // Web Speech API for voice recognition
-    const toggleMic = () => {
-        if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
-            setMessages(prev => [...prev, {
-                sender: 'jarvis',
-                text: 'Speech recognition is not supported in this browser. Please use Chrome or Edge.'
-            }]);
-            return;
-        }
-
-        if (isListening) {
-            setIsListening(false);
+    // Local Whisper STT via backend /api/stt
+    const toggleMic = async () => {
+        // If already recording, stop immediately
+        if (isListening && mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+            mediaRecorderRef.current.stop();
             return;
         }
 
         setIsListening(true);
-        setMessages(prev => [...prev, { sender: 'jarvis', text: '🎤 Listening... Speak now.' }]);
 
-        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-        const recognition = new SpeechRecognition();
-        recognition.lang = 'en-US';
-        recognition.continuous = false;
-        recognition.interimResults = true; // Show partial results
-        recognition.maxAlternatives = 1;
-
-        let finalTranscript = '';
-        let hasResult = false;
-
-        recognition.onresult = (event) => {
-            let interimTranscript = '';
-            for (let i = event.resultIndex; i < event.results.length; i++) {
-                const transcript = event.results[i][0].transcript;
-                if (event.results[i].isFinal) {
-                    finalTranscript += transcript;
-                    hasResult = true;
-                } else {
-                    interimTranscript += transcript;
-                }
-            }
-        };
-
-        recognition.onend = async () => {
-            setIsListening(false);
-
-            if (hasResult && finalTranscript.trim()) {
-                // Remove the "Listening..." message and add actual transcript
-                setMessages(prev => {
-                    const filtered = prev.filter(m => m.text !== '🎤 Listening... Speak now.');
-                    return [...filtered, { sender: 'user', text: finalTranscript }];
-                });
-
-                // Send to API with TTS if in voice mode
-                try {
-                    const response = await sendChat(finalTranscript, voiceModeEnabled);
-                    setMessages(prev => [...prev, { sender: 'jarvis', text: response.response }]);
-                } catch (err) {
-                    setMessages(prev => [...prev, { sender: 'jarvis', text: 'Error processing voice command.' }]);
-                }
-            } else {
-                // Remove the "Listening..." message
-                setMessages(prev => prev.filter(m => m.text !== '🎤 Listening... Speak now.'));
-            }
-        };
-
-        recognition.onerror = (event) => {
-            console.error('Speech recognition error:', event.error);
-            setIsListening(false);
-
-            // Remove listening message
-            setMessages(prev => prev.filter(m => m.text !== '🎤 Listening... Speak now.'));
-
-            // Show helpful error messages based on error type
-            const errorMessages = {
-                'no-speech': 'No speech detected. Please click the mic and speak clearly.',
-                'aborted': 'Voice input was cancelled.',
-                'audio-capture': 'No microphone found. Please check your microphone settings.',
-                'not-allowed': 'Microphone access denied. Please allow microphone permissions.',
-                'network': 'Network error. Please check your internet connection.'
-            };
-
-            const message = errorMessages[event.error] || `Voice error: ${event.error}`;
-            setMessages(prev => [...prev, { sender: 'jarvis', text: message }]);
-        };
+        const listenMsgId = Date.now();
+        setMessages(prev => [...prev, { sender: 'jarvis', text: `🔴 LISTENING... Speak now. (Auto-stop on silence)`, _id: listenMsgId }]);
 
         try {
-            recognition.start();
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
+            mediaRecorderRef.current = mediaRecorder;
+            const audioChunks = [];
+
+            // --- VAD (Silence Detection) Setup ---
+            const audioContext = new AudioContext();
+            const source = audioContext.createMediaStreamSource(stream);
+            const analyser = audioContext.createAnalyser();
+            analyser.fftSize = 512;
+            analyser.minDecibels = -90;
+            analyser.maxDecibels = -10;
+            analyser.smoothingTimeConstant = 0.85;
+            source.connect(analyser);
+
+            const bufferLength = analyser.frequencyBinCount;
+            const dataArray = new Uint8Array(bufferLength);
+
+            let silenceStart = performance.now();
+            let isSpeaking = false;
+            const SILENCE_THRESHOLD = 15; // Tunable threshold (0-255)
+            const SILENCE_DURATION = 1500; // 1.5 seconds of silence to stop
+            const MAX_DURATION = 15000; // 15 seconds max safety stop
+
+            const checkSilence = () => {
+                if (!mediaRecorderRef.current || mediaRecorderRef.current.state !== 'recording') return;
+
+                analyser.getByteFrequencyData(dataArray);
+
+                // Calculate average volume
+                let sum = 0;
+                for (let i = 0; i < bufferLength; i++) {
+                    sum += dataArray[i];
+                }
+                const average = sum / bufferLength;
+
+                if (average > SILENCE_THRESHOLD) {
+                    silenceStart = performance.now();
+                    if (!isSpeaking) {
+                        isSpeaking = true;
+                        // console.log('Speaking detected');
+                    }
+                } else {
+                    if (isSpeaking && (performance.now() - silenceStart > SILENCE_DURATION)) {
+                        // console.log('Silence detected, stopping...');
+                        mediaRecorderRef.current.stop();
+                        return;
+                    }
+                }
+
+                // Safety timeout
+                if (performance.now() - startTime > MAX_DURATION) {
+                    mediaRecorderRef.current.stop();
+                    return;
+                }
+
+                requestAnimationFrame(checkSilence);
+            };
+
+            const startTime = performance.now();
+            // Start analyzing
+            requestAnimationFrame(checkSilence);
+            // -------------------------------------
+
+            mediaRecorder.ondataavailable = (event) => {
+                if (event.data.size > 0) {
+                    audioChunks.push(event.data);
+                }
+            };
+
+            mediaRecorder.onstop = async () => {
+                stream.getTracks().forEach(track => track.stop());
+                audioContext.close(); // Clean up audio context
+                mediaRecorderRef.current = null;
+                setIsListening(false);
+
+                // Replace recording message with processing message
+                setMessages(prev => prev.map(m =>
+                    m._id === listenMsgId
+                        ? { ...m, text: '⏳ Processing audio with Whisper...' }
+                        : m
+                ));
+
+                if (audioChunks.length === 0) {
+                    setMessages(prev => prev.filter(m => m._id !== listenMsgId));
+                    return;
+                }
+
+                const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+
+                // Send to backend Whisper STT
+                try {
+                    const formData = new FormData();
+                    formData.append('file', audioBlob, 'recording.webm');
+
+                    const sttRes = await fetch('http://localhost:8000/api/stt', {
+                        method: 'POST',
+                        body: formData,
+                    });
+                    const sttData = await sttRes.json();
+
+                    // Remove processing message
+                    setMessages(prev => prev.filter(m => m._id !== listenMsgId));
+
+                    if (sttData.success && sttData.text) {
+                        const transcript = sttData.text;
+                        setMessages(prev => [...prev, { sender: 'user', text: transcript }]);
+
+                        // Send to chat API with TTS if voice mode
+                        const response = await sendChat(transcript, voiceModeEnabled);
+                        setMessages(prev => [...prev, { sender: 'jarvis', text: response.response }]);
+                    } else {
+                        // setMessages(prev => [...prev, { sender: 'jarvis', text: 'No speech detected. Please try again.' }]);
+                        // Silent failure for no speech to avoid clutter
+                    }
+                } catch (err) {
+                    console.error('STT error:', err);
+                    setMessages(prev => prev.filter(m => m._id !== listenMsgId));
+                    setMessages(prev => [...prev, { sender: 'jarvis', text: 'Error processing voice. Is the API server running?' }]);
+                }
+            };
+
+            mediaRecorder.start();
+
         } catch (err) {
+            console.error('Microphone error:', err);
             setIsListening(false);
-            setMessages(prev => [...prev, { sender: 'jarvis', text: 'Failed to start voice recognition.' }]);
+            mediaRecorderRef.current = null;
+            setMessages(prev => prev.filter(m => m._id !== listenMsgId));
+            setMessages(prev => [...prev, { sender: 'jarvis', text: 'Microphone access denied. Please allow microphone permissions.' }]);
         }
     };
 

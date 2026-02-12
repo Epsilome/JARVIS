@@ -14,7 +14,7 @@ except ImportError:
 
 def main(page: ft.Page) -> None:
     """
-    Main entry point for the Flet GUI application.
+    Main entry point for the Electron GUI application.
     Sets up the theme, layout, and background tasks.
     """
     # === Page Configuration ===

@@ -1,8 +1,8 @@
 # import asyncio, re, os
 # from bs4 import BeautifulSoup
-# from assistant_app.domain.models import Product
+# from assistant_app.models.models import Product
 # from assistant_app.adapters.scrapers.browser import browser, safe_goto, autoscroll
-# from assistant_app.domain.specs import extract_gpu, parse_price_eur
+# from assistant_app.models.specs import extract_gpu, parse_price_eur
 
 # SEARCH_URL = "https://www.darty.com/nav/recherche?text={query}"
 # STATE_FILE = ".sessions/darty_state.json"

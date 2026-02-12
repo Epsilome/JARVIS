@@ -1,511 +1,71 @@
 import ollama
+from ollama import AsyncClient
 import logging
 import json
 import datetime
-from assistant_app.config.settings import settings
+import asyncio
+import inspect
+from assistant_app.core.settings import settings
 from assistant_app.adapters.nlu.tools import AVAILABLE_TOOLS
 from assistant_app.services.memory import get_profile_db, update_profile_db
 from assistant_app.services.prices import search_products
 
 logger = logging.getLogger(__name__)
 
-# Tool Definitions for Ollama
-TOOLS_SCHEMA = [
-    {
-        "type": "function",
-        "function": {
-            "name": "lookup_hardware",
-            "description": "Look up hardware specifications and benchmark scores (PassMark) for CPUs and GPUs.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "The name of the hardware to look up (e.g. 'RTX 4090', 'Ryzen 9').",
-                    },
-                },
-                "required": ["query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "lookup_detailed_specs",
-            "description": "Look up detailed technical specifications (VRAM, TDP, Cores, Release Date) for hardware from the web.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "product_name": {
-                        "type": "string",
-                        "description": "The exact name of the product (e.g. 'RTX 4090', 'Ryzen 7 7800X3D').",
-                    },
-                },
-                "required": ["product_name"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_web",
-            "description": "The PRIMARY tool for finding information, news, or prices. Use this whenever the user wants to 'search', 'find', or 'look up' something external.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "The search query.",
-                    },
-                },
-                "required": ["query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_live_price",
-            "description": "Search for LIVE PRICES and DEALS from retailers (Cdiscount, Amazon, LDLC). USE THIS for: shopping queries, 'search for a laptop', 'find me a gaming PC', 'laptop for 1000 euros', 'buy a monitor', 'price of X'. Preferred over search_web for product/shopping queries.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "product": {
-                        "type": "string",
-                        "description": "The search query (e.g. 'laptop', 'gaming laptop', 'monitor').",
-                    },
-                    "category": {
-                        "type": "string",
-                        "description": "Category: 'gaming', 'work', 'general'. Use 'gaming' for gaming laptops/GPUs.",
-                        "enum": ["gaming", "work", "general"]
-                    },
-                },
-                "required": ["product"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_product_opinions",
-            "description": "Get qualitative 'Pros & Cons' and a verdict by analyzing real user reviews (Reddit/YouTube).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "product_name": {
-                        "type": "string",
-                        "description": "The product name (e.g. 'Zephyrus G14').",
-                    },
-                },
-                "required": ["product_name"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_movies_watched",
-            "description": "Get the list of movies the user has watched. Use for: 'movies I watched', 'what movies have I seen', 'my watched list', 'show my watched films'.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "add_movie_watched",
-            "description": "Mark a movie as watched. Use for: 'I watched Inception', 'mark The Shining as seen', 'add Alien to watched'.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string", "description": "Movie title"},
-                    "year": {"type": "string", "description": "Release year (optional)"}
-                },
-                "required": ["title"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "remove_movie_watched",
-            "description": "Remove a movie from the watched list.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string", "description": "Movie title to remove"}
-                },
-                "required": ["title"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "set_reminder",
-            "description": "Set a reminder for a specific task at a given time relative to now.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "task": {"type": "string"},
-                    "when": {"type": "string"},
-                },
-                "required": ["task", "when"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "delete_reminder",
-            "description": "Cancel or delete a reminder that matches the provided text.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "partial_text": {"type": "string", "description": "The text to match (e.g. 'water', 'meeting')"},
-                },
-                "required": ["partial_text"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_active_reminders",
-            "description": "List all currently scheduled reminders.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "update_user_profile",
-            "description": "Save user preferences/constraints (budget, region, primary usage) to memory.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "budget": {"type": "string", "description": "budget limit e.g. '1200 EUR'"},
-                    "region": {"type": "string", "description": "ISO country code e.g. 'FR'"},
-                    "usage": {"type": "string", "description": "e.g. 'Gaming', 'Work'"},
-                    "preferred_brand": {"type": "string", "description": "e.g. 'ASUS', 'Lenovo'"},
-                },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_system_health",
-            "description": "Check current PC system health (CPU load, RAM usage, Battery, Disk).",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_installed_applications",
-            "description": "List all applications currently installed on the PC. Use this to verify if an app exists before trying to open it.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "open_application",
-            "description": "Opens a Windows application (e.g. 'Spotify', 'Notepad', 'Chrome'). If not sure if installed, verify with list_installed_applications first.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "app_name": {"type": "string", "description": "Name of the app to launch."}
-                },
-                "required": ["app_name"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "set_system_volume",
-            "description": "Set the system audio volume to a specific percentage (0-100).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "level": {"type": "integer", "description": "Volume level (0 to 100)."}
-                },
-                "required": ["level"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "minimize_windows",
-            "description": "Minimize all open windows to show the desktop.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "system_lock",
-            "description": "Lock the Windows workstation immediately.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "bring_window_to_front",
-            "description": "Finds a window by title and brings it to the foreground/focuses it.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string", "description": "Partial title of the window (e.g. 'Chrome', 'Spotify', 'Antigravity')."}
-                },
-                "required": ["title"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "control_media",
-            "description": "Control media playback (Spotify, YouTube, etc).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ["play_pause", "next", "prev", "stop", "mute"],
-                        "description": "Action to perform."
-                    }
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "control_browser",
-            "description": "Control web browser tabs and navigation.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": [
-                            "new_tab", "close_tab", "close_all_tabs", "reopen_tab", 
-                            "next_tab", "prev_tab", "switch_tab_1", "switch_tab_last",
-                            "history", "downloads", "focus_url", "find_on_page",
-                            "scroll_down", "scroll_up", "enter", "tab", "go_back", "refresh"
-                        ],
-                        "description": "Action to perform. Manage tabs. 🛑 FOR SEARCHING, DO NOT USE THIS. Use 'search_web' instead. Only use 'new_tab' if you have a direct URL (http://...)."
-                    },
-                    "query": {
-                        "type": "string",
-                        "description": "URL to open (for 'new_tab') OR a Tab Index (e.g. '2') for 'close_tab'."
-                    }
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "read_clipboard",
-            "description": "Read the current text content of the system clipboard.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "set_power_plan",
-            "description": "Set the Windows power plan (Performance/Balanced/Saver).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "mode": {
-                        "type": "string",
-                        "enum": ["performance", "balanced", "saver"],
-                        "description": "Power profile to switch to."
-                    }
-                },
-                "required": ["mode"],
-                "required": ["mode"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "open_search_result",
-            "description": "Opens a search result by its index number (e.g. 1, 2, 3) from the LAST performed 'search_web' call.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "index": {
-                        "type": "integer",
-                        "description": "The number of the result to open (1-based)."
-                    }
-                },
-                "required": ["index"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "open_multiple_search_results",
-            "description": "Opens MULTIPLE links/results from the LAST search. Use when user says 'open link 1, 2, 5' or 'open the first second and fifth link' or 'open results 1 3 5'. DO NOT use search_web for this.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "indices": {
-                        "type": "array",
-                        "items": {"type": "integer"},
-                        "description": "List of 1-based indices to open (e.g. [1, 3, 5])."
-                    }
-                },
-                "required": ["indices"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "close_multiple_tabs",
-            "description": "Closes multiple browser tabs at once. Use when user says 'close tabs 1, 2' or 'close all tabs' or 'close first and second tab'. Pass 'all' to close all tabs.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "indices": {
-                        "type": "string",
-                        "description": "Either 'all' to close all tabs, or a comma-separated list like '1, 2, 3' or '1 2 5'."
-                    }
-                },
-                "required": ["indices"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "take_note",
-            "description": "Saves a quick note for the user.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "content": {"type": "string", "description": "The content of the note."}
-                },
-                "required": ["content"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_notes",
-            "description": "Lists all saved notes with their indices.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "delete_note",
-            "description": "Deletes a note by its index (as shown in list_notes).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "index": {"type": "integer", "description": "The index of the note to delete."}
-                },
-                "required": ["index"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "update_note",
-            "description": "Updates the content of a note by its index.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "index": {"type": "integer", "description": "The index of the note to update."},
-                    "new_content": {"type": "string", "description": "The new content."}
-                },
-                "required": ["index", "new_content"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_weather",
-            "description": "Get current weather for a specific city.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "city": {"type": "string", "description": "City name (e.g. Paris, Casablanca)."},
-                    "country": {"type": "string", "description": "Country code (optional)."}
-                },
-                "required": ["city"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_joke",
-            "description": "Get a random joke. Use for 'tell me a joke', 'make me laugh', 'funny story'.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "category": {
-                        "type": "string",
-                        "description": "Category: 'Any' (default), 'Dark', 'Programming', 'Pun', 'Spooky', 'Christmas'.",
-                        "enum": ["Any", "Dark", "Programming", "Pun", "Spooky", "Christmas"]
-                    }
-                },
-                "required": [],
-            },
-        },
-    },
-]
+
+# Validated Conversation History (In-Memory)
+# Stores last N turns to allow follow-up questions
+CONVERSATION_HISTORY = []
+
+def get_type_name(t):
+    if t == str: return "string"
+    if t == int: return "integer"
+    if t == float: return "number"
+    if t == bool: return "boolean"
+    if t == list: return "array"
+    if t == dict: return "object"
+    return "string"
+
+def generate_tools_schema(tools_map):
+    schema = []
+    for name, func in tools_map.items():
+        sig = inspect.signature(func)
+        doc = func.__doc__ or "No description provided."
+        
+        props = {}
+        required = []
+        
+        for param_name, param in sig.parameters.items():
+            if param_name == 'self': continue
+            
+            p_type = get_type_name(param.annotation) if param.annotation != inspect.Parameter.empty else "string"
+            
+            # Extract param description from docstring if possible? 
+            # For now simple description.
+            props[param_name] = {
+                "type": p_type,
+                "description": f"Parameter {param_name}" 
+            }
+            
+            if param.default == inspect.Parameter.empty:
+                required.append(param_name)
+                
+        tool_def = {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": doc.strip(),
+                "parameters": {
+                    "type": "object",
+                    "properties": props,
+                    "required": required
+                }
+            }
+        }
+        schema.append(tool_def)
+    return schema
+
+TOOLS_SCHEMA = generate_tools_schema(AVAILABLE_TOOLS)
 
 
 # Validated Conversation History (In-Memory)
@@ -518,14 +78,22 @@ def clear_history():
     CONVERSATION_HISTORY.clear()
     logger.info("Conversation history cleared.")
 
-def ask_ollama(text: str) -> str | None:
+async def ask_ollama(text: str) -> str | None:
     """
     Sends a prompt to Ollama, handling potential tool calls.
+    Async version using AsyncClient.
     """
     model = settings.OLLAMA_MODEL
+    client = AsyncClient()
     
     # Context Injection
-    profile = get_profile_db()
+    # DB call - assuming sync for now, it's fast sqlite usually, or wrap?
+    # get_profile_db is likely sync.
+    try:
+        profile = await asyncio.to_thread(get_profile_db)
+    except Exception:
+        profile = {} 
+
     profile_str = ", ".join([f"{k.upper()}={v}" for k, v in profile.items() if v])
     current_time = datetime.datetime.now().strftime("%A, %B %d, %Y %H:%M")
     
@@ -599,14 +167,20 @@ def ask_ollama(text: str) -> str | None:
         logger.info(f"Asking Ollama ({model}): {text}")
         
         # First call: allow tool use
-        response = ollama.chat(
+        response = await client.chat(
             model=model,
             messages=messages,
             tools=TOOLS_SCHEMA,
         )
         
         # Save Assistant's Reply (or Tool Call) to History
-        msg = response['message']
+        # Ollama 0.2.0+ returns nested objects, not dicts
+        try:
+            msg = response.message.model_dump()
+        except AttributeError:
+             # Fallback if model_dump missing
+            msg = dict(response.message)
+
         CONVERSATION_HISTORY.append(msg) # Saves role='assistant', content=..., tool_calls=...
         
         if not msg.get('tool_calls'):
@@ -695,7 +269,13 @@ def ask_ollama(text: str) -> str | None:
                             args = json.loads(args)
                             
                     # Call the function
-                    tool_output = function_to_call(**args)
+                    if inspect.iscoroutinefunction(function_to_call):
+                        tool_output = await function_to_call(**args)
+                    else:
+                        # Optional: run sync tools in thread if they are slow?
+                        # For now, just call directly to be safe on arguments
+                        tool_output = function_to_call(**args)
+                        
                 except Exception as e:
                     tool_output = f"Error executing tool {fn_name}: {e}"
                     
@@ -728,7 +308,15 @@ def ask_ollama(text: str) -> str | None:
             # Direct handling for memory tool
             elif fn_name == "update_user_profile":
                     logger.info(f"Updating profile with: {args}")
-                    update_profile_db(args)
+                    try:
+                        # Assuming update_profile_db is sync
+                        if inspect.iscoroutinefunction(update_profile_db):
+                             await update_profile_db(args)
+                        else:
+                             await asyncio.to_thread(update_profile_db, args)
+                    except Exception as e:
+                        logger.error(f"Profile update error: {e}")
+                    
                     tool_output = "User profile updated successfully."
                     tool_msg = {
                     'role': 'tool',
@@ -781,7 +369,7 @@ def ask_ollama(text: str) -> str | None:
             "content": prompt_content
         })
         print("DEBUG: Sending final prompt with tool outputs...")
-        final_response = ollama.chat(model=model, messages=messages)
+        final_response = await client.chat(model=model, messages=messages)
         content = final_response['message']['content']
         print(f"DEBUG: Final content length: {len(content) if content else 0}")
         

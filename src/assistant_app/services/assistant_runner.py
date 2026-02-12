@@ -22,10 +22,17 @@ def run_voice_loop(stop_event: threading.Event):
     # Preload TTS to avoid first-time latency
     try:
         from assistant_app.adapters.nlu.tts_kokoro import preload_model
-        state.add_log("Warming up Vocal Cords...")
-        preload_model()
+        
+        def _warmup_tts():
+            try:
+                state.add_log("Warming up Vocal Cords...")
+                preload_model()
+            except Exception as e:
+                logger.error(f"TTS Preload failed: {e}")
+
+        threading.Thread(target=_warmup_tts, daemon=True).start()
     except Exception as e:
-        logger.error(f"TTS Preload failed: {e}")
+        logger.error(f"TTS Thread launch failed: {e}")
     
     # Preload Ollama LLM to avoid cold-start latency
     try:
@@ -33,7 +40,7 @@ def run_voice_loop(stop_event: threading.Event):
         def _warmup_ollama():
             try:
                 import ollama
-                from assistant_app.config.settings import settings
+                from assistant_app.core.settings import settings
                 logger.info("Warming up Ollama brain...")
                 # Send a minimal prompt to load the model into memory
                 ollama.chat(model=settings.OLLAMA_MODEL, messages=[{"role": "user", "content": "ping"}])
@@ -103,7 +110,7 @@ def run_voice_loop(stop_event: threading.Event):
                 state.add_log(f"Processing: '{text}'")
                 state.add_message("user", text) # <--- ADDED
                 try:
-                    process_voice_command(text)
+                    asyncio.run(process_voice_command(text))
                 except (KeyboardInterrupt, SystemExit):
                     # Propagate these
                     raise
@@ -126,6 +133,8 @@ def run_voice_loop(stop_event: threading.Event):
             break
         except Exception as e:
             logger.error(f"Voice Loop Error: {e}")
+            import traceback
+            traceback.print_exc()
             state.add_log(f"Error: {e}")
             time.sleep(1)
         

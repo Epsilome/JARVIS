@@ -11,7 +11,7 @@ import sqlite3
 from typing import Optional, Dict
 
 try:
-    from assistant_app.domain.cpu_registry import LaptopCPUBase
+    from assistant_app.models.cpu_registry import LaptopCPUBase
 except ImportError:
     LaptopCPUBase = None
 
@@ -21,12 +21,12 @@ except ImportError:
     DBGPU = None
 
 try:
-    from assistant_app.domain.ssd_registry import SSDRegistry
+    from assistant_app.models.ssd_registry import SSDRegistry
 except ImportError:
     SSDRegistry = None
 
 try:
-    from assistant_app.domain.ram_registry import RAMRegistry
+    from assistant_app.models.ram_registry import RAMRegistry
 except ImportError:
     RAMRegistry = None
 
@@ -571,6 +571,27 @@ def get_gpu_specs(name: str) -> Optional[dict]:
     finally:
         conn.close()
 
+
+def search_cpus(query: str, limit: int = 20) -> list[dict]:
+    """Search CPUs by name (fuzzy)."""
+    conn = _get_db_connection()
+    try:
+        q_str = f"%{query}%"
+        rows = conn.execute("SELECT * FROM cpu_benchmarks WHERE name LIKE ? ORDER BY mark DESC LIMIT ?", (q_str, limit)).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+def search_gpus(query: str, limit: int = 20) -> list[dict]:
+    """Search GPUs by name (fuzzy)."""
+    conn = _get_db_connection()
+    try:
+        q_str = f"%{query}%"
+        rows = conn.execute("SELECT * FROM gpu_benchmarks WHERE name LIKE ? ORDER BY mark DESC LIMIT ?", (q_str, limit)).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
 def _cpu_base() -> Dict[str, float]:
     # Legacy support if needed, or remove
     return {}
@@ -578,6 +599,7 @@ def _cpu_base() -> Dict[str, float]:
 def _gpu_cache() -> Dict[str, float]:
     # Legacy support if needed, or remove
     return {}
+
 
 # ----------------------------
 # Scoring

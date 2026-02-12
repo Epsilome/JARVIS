@@ -4,7 +4,7 @@ import json, pathlib, re, time, random
 from typing import Dict, Iterable, Optional
 import requests
 from bs4 import BeautifulSoup
-from assistant_app.domain.benchmarks import _norm, CPU_CACHE_PATH, GPU_CACHE_PATH
+from assistant_app.models.benchmarks import _norm, CPU_CACHE_PATH, GPU_CACHE_PATH
 
 # Conservative desktop headers + small jitter to reduce bot flags
 BASE_HEADERS = {

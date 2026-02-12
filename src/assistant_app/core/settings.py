@@ -3,14 +3,16 @@ from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 import os
 
-load_dotenv()  # loads .env into process env
+# Explicitly load .env from project root
+env_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..', '.env'))
+load_dotenv(dotenv_path=env_path)
 # print(f"DEBUG: DEFAULT_COUNTRY in env: {os.environ.get('DEFAULT_COUNTRY')}")
 
 class Settings(BaseModel):
     APP_ENV: str = os.getenv("APP_ENV", "dev")
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
 
-    DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///assistant.db")
+    DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///data/assistant.db")
 
     TMDB_API_KEY: str | None = os.getenv("TMDB_API_KEY")
     GEMINI_API_KEY: str | None = os.getenv("GEMINI_API_KEY")

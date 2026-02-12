@@ -1,7 +1,7 @@
 import json, os, re, datetime
 from pathlib import Path
 from typing import Iterable, List, Optional
-from assistant_app.domain.models import Product
+from assistant_app.models.models import Product
 
 # where cached files live
 CACHE_ROOT = Path(".cache/prices")

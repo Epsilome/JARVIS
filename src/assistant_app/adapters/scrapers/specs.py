@@ -4,7 +4,7 @@ import ollama
 import requests
 from bs4 import BeautifulSoup
 from duckduckgo_search import DDGS
-from assistant_app.config.settings import settings
+from assistant_app.core.settings import settings
 
 logger = logging.getLogger(__name__)
 

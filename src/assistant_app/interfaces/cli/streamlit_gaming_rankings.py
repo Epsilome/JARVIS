@@ -3,7 +3,7 @@ import json
 import re
 from pathlib import Path
 from urllib.parse import urlparse
-from assistant_app.domain.benchmarks import (
+from assistant_app.models.benchmarks import (
     _load_cpu_cache, _load_gpu_cache, match_cpu, match_gpu, _norm, value_breakdown
 )
 import numpy as np

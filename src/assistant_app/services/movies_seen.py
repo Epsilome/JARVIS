@@ -1,7 +1,7 @@
 from datetime import datetime
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy import Integer, String, DateTime, UniqueConstraint
-from assistant_app.adapters.persistence.db import Base, engine, SessionLocal
+from assistant_app.core.db import Base, engine, get_db_session
 
 class MovieSeen(Base):
     __tablename__ = "movies_seen"
@@ -17,7 +17,7 @@ class MovieSeen(Base):
 Base.metadata.create_all(bind=engine)
 
 def mark_seen(tmdb_id: str, imdb_id: str, title: str, year: str = ""):
-    with SessionLocal() as db:
+    with get_db_session() as db:
         exists = db.query(MovieSeen).filter(MovieSeen.imdb_id == imdb_id).one_or_none()
         if not exists:
             db.add(MovieSeen(tmdb_id=tmdb_id, imdb_id=imdb_id, title=title, year=year))
@@ -26,16 +26,16 @@ def mark_seen(tmdb_id: str, imdb_id: str, title: str, year: str = ""):
         return False
 
 def unmark_seen(imdb_id: str) -> bool:
-    with SessionLocal() as db:
+    with get_db_session() as db:
         row = db.query(MovieSeen).filter(MovieSeen.imdb_id == imdb_id).one_or_none()
         if not row: return False
         db.delete(row); db.commit(); return True
 
 def all_seen():
-    with SessionLocal() as db:
+    with get_db_session() as db:
         return db.query(MovieSeen).order_by(MovieSeen.marked_at.desc()).all()
 
 def is_seen_map():
     """Return a set of imdb_ids for quick ✓ marking."""
-    with SessionLocal() as db:
+    with get_db_session() as db:
         return {row.imdb_id for row in db.query(MovieSeen.imdb_id).all()}

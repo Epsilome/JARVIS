@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional
 from assistant_app.interfaces.scheduler.scheduler import scheduler
-from assistant_app.adapters.persistence.db import Base, engine, SessionLocal
+from assistant_app.core.db import Base, engine, get_db_session
 
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy import Integer, String, DateTime
@@ -74,7 +74,7 @@ def add_weekly(text: str, hour: int, minute: int, days: list[int], job_id: str |
     return ReminderResult(job.id, text, f"weekly ({days_str}) at {hour:02d}:{minute:02d}")
 
 def add_once(text: str, when: datetime) -> ReminderResult:
-    with SessionLocal() as db:
+    with get_db_session() as db:
         r = Reminder(text=text, when=when)
         db.add(r); db.commit(); db.refresh(r)
     job = scheduler.add_job(_notify, "date", run_date=when, args=[text], id=f"rem_{r.id}")

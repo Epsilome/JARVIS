@@ -1,14 +1,15 @@
 import re
 import typer
-import requests
+import httpx
 import logging
+import asyncio
 from typing import Optional
 
 from assistant_app.services.reminders import add_once, list_jobs, add_daily, cancel_prefix
 from assistant_app.adapters.nlu.time_parse import parse_when
 from assistant_app.services.prayer import get_today_timings
 from assistant_app.services.movies_seen import all_seen
-from assistant_app.config.settings import settings
+from assistant_app.core.settings import settings
 from assistant_app.adapters.nlu.tts_kokoro import speak
 from assistant_app.adapters.nlu.ollama_adapter import ask_ollama
 # Optional UI hook
@@ -42,23 +43,27 @@ def respond(text: str, is_command: bool = False, is_error: bool = False) -> None
         state.add_log(f"Response: {text[:30]}...")
         
     # 4. Speak
+    # Speak is safe to call sync as it internally queues or we might want to offload it?
+    # User said: "offload generation to separate thread".
+    # We'll assume speak() does that or we wrap it here?
+    # For now, keep as is, we'll fix tts_kokoro.py separately.
     speak(text)
 
 # --- Command Handlers ---
 
-def _handle_stop(text: str) -> bool:
+async def _handle_stop(text: str) -> bool:
     """Checks for stop commands. Returns True if handled (raises Exit)."""
     if text in ["stop", "exit", "quit", "shut down", "terminate", "goodbye", "bye"]:
         respond("Goodbye.")
         raise typer.Exit()
     return False
 
-def _handle_weather(text: str) -> bool:
+async def _handle_weather(text: str) -> bool:
     """Checks and handles weather requests."""
     if not any(k in text for k in ["weather", "temperature", "how hot"]):
         return False
         
-    from assistant_app.services.weather_service import get_weather_sync
+    from assistant_app.services.weather_service import get_weather
     city = settings.DEFAULT_CITY or "Casablanca"
     country = settings.DEFAULT_COUNTRY or "MA"
     
@@ -73,14 +78,14 @@ def _handle_weather(text: str) -> bool:
             pass
             
     try:
-        w = get_weather_sync(city, country)
+        w = await get_weather(city, country)
         respond(f"Currently in {w['city']}, it is {w['temp']} degrees Celsius with {w['description']}. Humidity is {w['humidity']}%.")
     except Exception as e:
         logger.error(f"Weather error: {e}")
         respond("I couldn't fetch the weather information.", is_error=True)
     return True
 
-def _handle_jokes(text: str) -> bool:
+async def _handle_jokes(text: str) -> bool:
     """Checks and handles joke requests."""
     if not ("joke" in text or "funny" in text):
         return False
@@ -95,19 +100,20 @@ def _handle_jokes(text: str) -> bool:
         else:
             url = "https://v2.jokeapi.dev/joke/Any?blacklistFlags=nsfw,religious,political,racist,sexist,explicit&type=single"
         
-        resp = requests.get(url, timeout=5)
-        if resp.status_code == 200:
-            data = resp.json()
-            joke = data.get("joke", "I can't think of a joke right now.")
-            respond(joke)
-        else:
-            respond("I tried to fetch a joke, but the internet didn't laugh back.")
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(url, timeout=5)
+            if resp.status_code == 200:
+                data = resp.json()
+                joke = data.get("joke", "I can't think of a joke right now.")
+                respond(joke)
+            else:
+                respond("I tried to fetch a joke, but the internet didn't laugh back.")
     except Exception as e:
         logger.error(f"Joke API failed: {e}")
         respond("Why did the AI cross the road? To get to the other side... of the firewall.")
     return True
 
-def _handle_prayer(text: str) -> bool:
+async def _handle_prayer(text: str) -> bool:
     """Checks and handles prayer time requests."""
     if not any(k in text for k in ["prayer times", "when is fajr", "when is isha"]):
         return False
@@ -115,7 +121,7 @@ def _handle_prayer(text: str) -> bool:
     city = settings.DEFAULT_CITY or "Casablanca"
     country = settings.DEFAULT_COUNTRY or "MA"
     try:
-        times = get_today_timings(city, country, 2, 0)
+        times = await get_today_timings(city, country, 2, 0)
         respond(f"Here are the prayer times for {city}.")
         for k in ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"]:
             typer.echo(f"  {k}: {times.get(k, 'N/A')}")
@@ -124,12 +130,13 @@ def _handle_prayer(text: str) -> bool:
         respond("Could not retrieve prayer times.", is_error=True)
     return True
 
-def _handle_movies(text: str) -> bool:
+async def _handle_movies(text: str) -> bool:
     """Checks and handles generic watched movie queries."""
     if not any(k in text for k in ["watched movies", "movies i have seen", "seen movies"]):
         return False
 
-    rows = all_seen()
+    # DB Call -> wrap in thread
+    rows = await asyncio.to_thread(all_seen)
     if not rows:
         respond("You haven't marked any movies as watched yet.")
     else:
@@ -138,30 +145,31 @@ def _handle_movies(text: str) -> bool:
             typer.echo(f"✓ {r.title} ({r.year})")
     return True
 
-def _handle_eye_care(text: str) -> bool:
+async def _handle_eye_care(text: str) -> bool:
     """Enables eye care reminders."""
     if not ("start eye care" in text or "enable eye care" in text):
         return False
 
     times = ["12:00", "16:00", "20:00"]
     try:
-        cancel_prefix("eye_")
+        await asyncio.to_thread(cancel_prefix, "eye_")
         for t in times:
             hh, mm = map(int, t.split(":"))
             job_id = f"eye_{hh:02d}{mm:02d}"
-            add_daily("Use eye-cleaning product", hh, mm, job_id=job_id)
+            # DB/Scheduler Call -> thread
+            await asyncio.to_thread(add_daily, "Use eye-cleaning product", hh, mm, job_id=job_id)
         respond(f"Eye care reminders enabled for {', '.join(times)}.")
     except Exception as e:
         logger.error(f"Eye care error: {e}")
         respond("Failed to set eye care reminders.", is_error=True)
     return True
 
-def _handle_reminders_list(text: str) -> bool:
+async def _handle_reminders_list(text: str) -> bool:
     """Lists current reminders."""
     if not ("list reminders" in text or "show reminders" in text or "my reminders" in text):
         return False
 
-    rows = list_jobs()
+    rows = await asyncio.to_thread(list_jobs)
     if not rows:
         respond("You have no active reminders.")
     else:
@@ -172,7 +180,7 @@ def _handle_reminders_list(text: str) -> bool:
 
 # --- Main Processor ---
 
-def process_voice_command(text: str, speak_response: bool = True) -> None:
+async def process_voice_command(text: str, speak_response: bool = True) -> None:
     """
     Main entry point for voice command processing.
     Routes the input text to the appropriate handler or falls back to LLM.
@@ -195,11 +203,25 @@ def process_voice_command(text: str, speak_response: bool = True) -> None:
     ]
 
     for handler in handlers:
-        if handler(text_clean):
+        if await handler(text_clean):
             return
 
     # Fallback: Ollama LLM
-    answer = ask_ollama(text)
+    # Verify if ask_ollama is async or needs wrapping
+    # We will assume ask_ollama will be updated to async, so we await it.
+    # If it's not yet async, we might need to wrap it temporarily or fix it in next step.
+    # To be safe, let's wrap it in to_thread if it's not a coroutine, or await it if it is.
+    # But checking inspect is complex here.
+    # Let's assume we update ollama_adapter immediately.
+    # I'll try to await it. If it fails (TypeError: object str is not awaitable), 
+    # it means it returned a string synchronously.
+    
+    # Interim safe wrapper:
+    if asyncio.iscoroutinefunction(ask_ollama):
+         answer = await ask_ollama(text)
+    else:
+         answer = await asyncio.to_thread(ask_ollama, text)
+
     if answer:
         respond(answer, is_command=True)
     else:
