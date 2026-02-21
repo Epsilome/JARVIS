@@ -1,0 +1,29 @@
+version: "3.8"
+
+services:
+  jarvis:
+    build: .
+    container_name: jarvis_app
+    environment:
+      - PYTHONUNBUFFERED=1
+      # Point to host Ollama, assuming it's running on port 11434 on the host machine
+      - OLLAMA_HOST=http://host.docker.internal:11434
+    devices:
+      # Pass through audio devices for PortAudio (Microphone and Speaker)
+      - "/dev/snd:/dev/snd"
+    volumes:
+      # Mount the local codebase and data directory
+      - ./src:/app/src
+      - ./data:/app/data
+      # Mount DB to persist data across container restarts
+      - ./jarvis_data.db:/app/jarvis_data.db
+    network_mode: host # Often required for passing through local APIs like host Ollama seamlessly
+    restart: unless-stopped
+    # If using GPU inside container for local AI (Whisper etc), you'd need the nvidia runtime line
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
